@@ -1,0 +1,141 @@
+# LyricFlow 音律画壁
+
+LyricFlow 音律画壁是一款面向 Windows 的桌面音乐播放器，基于 WPF / .NET 8 开发。它把本地音乐库、逐字歌词与可选的在线音源扩展放在同一个界面中：本地功能开箱即用，在线能力完全由用户自行导入的 JS 脚本或扩展提供，程序本体不内置音源与曲库。
+
+> **项目状态**：主程序可独立构建运行；动态壁纸模块因 Windows 桌面架构调整暂时从主工程剥离，代码完整保留在 [`WallpaperLab/`](WallpaperLab/)，重新接入步骤见 [`RECONNECT.md`](WallpaperLab/RECONNECT.md)。
+
+## 功能特性
+
+- **本地音乐库**：按文件夹导入，自动扫描歌曲、同名歌词与专辑元数据；支持歌单、专辑聚合、搜索、排序与插播。
+- **逐字歌词**：支持 TTML、LRCX 与增强 LRC 的词级时间轴，播放时按词渐变擦亮；支持间奏呼吸圆点、对唱合并行、译文副行、三档字重与全屏歌词。
+- **在线能力（选装）**：兼容 LX Music 的 JS 音源脚本与扩展（搜索、元数据、播放地址解析），解析结果带加密缓存与失效自愈；未配置有效扩展时入口自动隐藏。
+- **系统集成**：SMTC 媒体卡片显示歌词、切歌通知、全局媒体键、音量与会话记忆。
+- **外观**：浅色 / 深色主题、无边框卡片界面、纯色 / 封面染色 / 图片背景三种背景样式，内嵌阿里巴巴普惠体保证真实字重。
+- **绿色发布**：Release 配置下自包含、单文件、压缩，目标 win-x64，无需安装程序。
+
+## 技术栈
+
+| 方面 | 实现 |
+| --- | --- |
+| 界面 | WPF（.NET 8，`net8.0-windows10.0.19041.0`） |
+| 播放 | `Windows.Media.Playback.MediaPlayer` + SMTC |
+| 歌词渲染 | SkiaSharp 自绘（[`SkiaLyricsView.cs`](MusicPlayer/Controls/SkiaLyricsView.cs)） |
+| 在线音源 | Jint 执行 JS 脚本，兼容 LX Music 协议 |
+| 扩展 | JSON manifest + JS 入口（搜索 / 元数据） |
+| 打包 | `dotnet publish` 单文件、自包含 |
+| 字体 | 阿里巴巴普惠体 Regular / Bold / Heavy（内嵌） |
+
+## 目录结构
+
+```text
+LyricFlowApp/
+├─ MusicPlayer/                 主程序（WPF）
+│  ├─ Models/                   数据模型（Track、LyricLine、Playlist…）
+│  ├─ Services/                 曲库、播放、歌单、歌词、主题、通知…
+│  │  └─ Lx/                    JS 音源运行时、扩展管理、播放地址解析
+│  ├─ ViewModels/               MainViewModel（界面状态与业务编排）
+│  ├─ Controls/                 SkiaLyricsView、CenteredWrapPanel
+│  ├─ Assets/Fonts/             内嵌字体
+│  └─ MusicPlayer.csproj
+├─ WallpaperLab/                已剥离的动态壁纸模块（不参与编译）
+├─ Tools/
+│  ├─ TtmlFetcher/              AMLL TTML 歌词抓取 CLI
+│  └─ LRC tool/                 LRCX 歌词打轴工具（单文件 HTML）
+├─ samples/extensions/          JS 扩展示例（元数据 / 聚合搜索 / 搜索后端）
+├─ .trae/skills/publish-green/  绿色版打包脚本
+├─ LyricFlow使用文档.md         面向用户的功能说明
+└─ musicPlayer.sln
+```
+
+## 环境要求
+
+- Windows 10 19041+ 或 Windows 11（x64）
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（开发 / 构建）
+- Visual Studio 2022（“.NET 桌面开发”工作负载）或 VS Code + C# 扩展（可选）
+
+## 构建与运行
+
+```powershell
+# 在仓库根目录
+dotnet build musicPlayer.sln -c Debug
+dotnet run --project MusicPlayer/MusicPlayer.csproj
+```
+
+Debug 产物位于 `MusicPlayer\bin\Debug\net8.0-windows10.0.19041.0\MusicPlayer.exe`。
+
+首次启动会显示用户协议，需等待 10 秒并滚动到底部后才能确认。之后通过「设置 → 音乐库 → 添加文件夹」导入本地音乐；歌词文件放在歌曲同目录、与歌曲同名即可（`.ttml` / `.lrcx` / `.lrc`）。
+
+## 打包绿色版
+
+打包脚本会清理 `bin`/`obj`、以 Release 配置发布单文件、校验产物布局与版本号，并启动一次冒烟测试：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1"
+```
+
+带版本号打包（写入程序集元数据，界面「设置 → 关于」同步显示）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1" -Version 0.6.1
+```
+
+- 脚本会从自身位置向上查找 `MusicPlayer\MusicPlayer.csproj`，项目目录改名或移动后无需修改脚本。
+- 产物位置：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\LyricFlow音律画壁.exe`
+- 以脚本最后一行 `RESULT=OK` 判定成功；其余失败码见 [`.trae/skills/publish-green/SKILL.md`](.trae/skills/publish-green/SKILL.md)。
+
+> 版本号以 [`MusicPlayer.csproj`](MusicPlayer/MusicPlayer.csproj) 中的 `<Version>` 为准；不传 `-Version` 时使用该默认值。
+
+## 数据目录
+
+程序不向安装目录写数据，设置与缓存均保存在当前用户目录：
+
+| 路径 | 内容 |
+| --- | --- |
+| `%LocalAppData%\MusicPlayer` | 界面设置、播放会话、网络歌曲列表、自定义音源、封面缓存、扩展目录、协议确认记录 |
+| `%LocalAppData%\LyricFlow` | 歌单、媒体库元数据缓存、TTML 歌词缓存、通知封面、应用图标 |
+
+备份或迁移时复制上述两个目录即可；删除它们相当于恢复初始状态（已导入的音乐文件不会被删除）。
+
+## 扩展示例
+
+[`samples/extensions/`](samples/extensions/) 下提供三个默认禁用的示例：
+
+| 示例 | 类型 | 说明 |
+| --- | --- | --- |
+| `metadata-public-api` | metadata | 为部分平台提供歌词 / 封面 |
+| `search-public-api` | metadata | 多平台聚合搜索 |
+| `search-backend-example` | search-backend | 自建搜索后端模板 |
+
+将示例目录复制到 `%LocalAppData%\MusicPlayer\extensions\`，按需修改 `manifest.json` 并设置 `"enabled": true`，再在「设置 → 自定义源」中重新加载扩展。示例仅演示接口约定，第三方平台的可用性会随时变化，需自行验证与维护。
+
+## 工具
+
+### TtmlFetcher
+
+按歌名 / 歌手搜索 AMLL TTML 歌词库并保存到本地，与主程序共享磁盘缓存：
+
+```powershell
+dotnet run --project Tools/TtmlFetcher/TtmlFetcher.csproj -- 晴天 -a 周杰伦
+```
+
+### LRCX 工具
+
+直接用浏览器打开 `Tools/LRC tool/LRCX-tool.html`，用于制作和校对 LRCX 逐字歌词；同目录的 `demo.lrcx` 为格式示例。
+
+## 动态壁纸
+
+动态壁纸功能因 Windows 桌面架构调整暂时从主程序剥离，相关代码、壁纸包与剥离前快照保存在 [`WallpaperLab/`](WallpaperLab/)，当前不参与编译。重新接入的步骤见 [`WallpaperLab/RECONNECT.md`](WallpaperLab/RECONNECT.md)。
+
+## 文档
+
+- [LyricFlow 使用文档](LyricFlow使用文档.md)：功能说明、快捷键、设置项与常见问题。
+
+## 说明与免责声明
+
+- 本仓库不内置音源或曲库；`Tools/LRC tool/demo.lrcx` 中的少量歌词仅用于格式演示。
+- 程序不提供音乐音源或曲库检索服务；在线播放能力依赖用户自行提供的脚本 / 扩展，其来源、合法性与使用后果由用户自行负责。
+- 请支持正版音乐，仅在个人合法范围内使用相关功能。
+
+## 许可证
+
+本仓库暂未添加 `LICENSE` 文件；在明确许可证之前，默认保留所有权利。如需开源分发，请先补充许可证。

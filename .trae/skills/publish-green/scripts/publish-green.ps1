@@ -7,7 +7,20 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 
-$root = 'e:\VS-code-Project\musicPlayer-backup\MusicPlayer'
+# Locate the repository root by walking up from this script until the project
+# is found. No absolute path is baked in, so renaming or moving the checkout
+# does not break packaging.
+$repoRoot = $PSScriptRoot
+while ($repoRoot -and -not (Test-Path (Join-Path $repoRoot 'MusicPlayer\MusicPlayer.csproj'))) {
+    $parent = Split-Path -Parent $repoRoot
+    if (-not $parent -or $parent -eq $repoRoot) { $repoRoot = $null; break }
+    $repoRoot = $parent
+}
+if (-not $repoRoot) {
+    Write-Host 'RESULT=PROJECT_NOT_FOUND'
+    exit 1
+}
+$root = Join-Path $repoRoot 'MusicPlayer'
 $proj = Join-Path $root 'MusicPlayer.csproj'
 $pub  = Join-Path $root 'bin\Release\net8.0-windows10.0.19041.0\win-x64\publish'
 $rtFiles = @('debug.log','diag.log','playlists.json','window_size.log','window_state.txt')

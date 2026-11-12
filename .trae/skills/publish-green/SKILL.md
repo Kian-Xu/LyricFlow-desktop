@@ -9,16 +9,16 @@ description: Clean bin/obj and publish MusicPlayer as a self-contained portable 
 
 ## 执行
 
-直接运行脚本（脚本为纯 ASCII，PowerShell 5.1 下稳定）：
+在仓库根目录直接运行脚本（脚本为纯 ASCII，PowerShell 5.1 下稳定；会从自身位置向上查找仓库根目录，目录改名或移动后无需修改）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "e:\VS-code-Project\musicPlayer-backup\.trae\skills\publish-green\scripts\publish-green.ps1"
+powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1"
 ```
 
 带版本号打包（推荐，省略则用 csproj 里的默认版本 `0.6`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "e:\VS-code-Project\musicPlayer-backup\.trae\skills\publish-green\scripts\publish-green.ps1" -Version 0.6.1
+powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1" -Version 0.6.1
 ```
 
 `-Version` 会作为 `-p:Version=` 传给 `dotnet publish`，写入程序集元数据；应用启动时从程序集读取该值，所以界面「设置 → 关于 → 软件版本」显示的版本号会自动跟随，不需要手改 UI。
@@ -29,8 +29,9 @@ Release 的单文件/压缩/RID/无 PDB/语言包等全部在 `MusicPlayer.cspro
 
 ## 关键路径
 
-- 工程文件：`e:\VS-code-Project\musicPlayer-backup\MusicPlayer\MusicPlayer.csproj`
-- 绿色文件夹：`e:\VS-code-Project\musicPlayer-backup\MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\`
+- 仓库根目录：包含 `musicPlayer.sln` 与 `MusicPlayer\` 的目录
+- 工程文件：`MusicPlayer\MusicPlayer.csproj`
+- 绿色文件夹：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\`
 - 入口：`publish\LyricFlow音律画壁.exe`（单文件，目录内仅此一个文件）。文件名由 `MusicPlayer.csproj` Release 组的 `AssemblyName` 决定，改名只改那里，脚本会自动读取并校验
 - 冒烟后清理的运行时文件：`debug.log`、`diag.log`、`playlists.json`、`window_size.log`、`window_state.txt`
 
@@ -40,6 +41,7 @@ Release 的单文件/压缩/RID/无 PDB/语言包等全部在 `MusicPlayer.cspro
 
 - `RESULT=OK`：全部成功，可交付 publish 目录；同时输出 `STEP=LAYOUT files=N exe=N pdb=N langDirs=N nameOk=True`，正常应为 `files=1 exe=1 pdb=0 langDirs=0 nameOk=True`
 - `RESULT=CLEAN_FAILED`：旧 bin/obj 被占用未删净，查残留进程/文件句柄
+- `RESULT=PROJECT_NOT_FOUND`：脚本向上未找到 `MusicPlayer\MusicPlayer.csproj`，确认脚本仍位于仓库的 `.trae\skills\` 目录下
 - `RESULT=PUBLISH_FAILED`：编译失败，读上方 MSBuild 日志
 - `RESULT=EXE_COUNT_BAD`：publish 目录里的 exe 不是恰好 1 个
 - `RESULT=NAME_MISMATCH`：exe 名与 csproj 的 `AssemblyName` 不一致

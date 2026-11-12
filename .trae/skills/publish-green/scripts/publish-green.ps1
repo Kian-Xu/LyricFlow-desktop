@@ -1,0 +1,93 @@
+# Clean old build -> self-contained publish -> smoke test -> cleanup runtime files.
+# Pure ASCII on purpose (stable under PowerShell 5.1 / non-UTF8 code pages).
+# The product name is read from MusicPlayer.csproj; it is never hardcoded here.
+# Usage: publish-green.ps1 [-Version 0.6.1]   (version is injected as -p:Version)
+param(
+    [string]$Version = ''
+)
+$ErrorActionPreference = 'Continue'
+
+$root = 'e:\VS-code-Project\musicPlayer-backup\MusicPlayer'
+$proj = Join-Path $root 'MusicPlayer.csproj'
+$pub  = Join-Path $root 'bin\Release\net8.0-windows10.0.19041.0\win-x64\publish'
+$rtFiles = @('debug.log','diag.log','playlists.json','window_size.log','window_state.txt')
+
+# 1. Stop any instance running from this publish folder (rename-proof).
+Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -and ($_.Path -like ($pub + '\*')) } catch { $false }
+} | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 500
+
+# 2. Remove old build outputs; retry once in case a handle is still held.
+Remove-Item -Recurse -Force (Join-Path $root 'bin') -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path $root 'obj') -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+Remove-Item -Recurse -Force (Join-Path $root 'bin') -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path $root 'obj') -ErrorAction SilentlyContinue
+if ((Test-Path (Join-Path $root 'bin')) -or (Test-Path (Join-Path $root 'obj'))) {
+    Write-Host 'RESULT=CLEAN_FAILED'
+    exit 1
+}
+Write-Host 'STEP=OLD_BUILD_REMOVED'
+
+# 3. Publish for Release. Product name, single-file, compression, RID and
+#    no-PDB are all defined in MusicPlayer.csproj under the Release PropertyGroup.
+#    A -Version argument overrides the csproj default via -p:Version.
+$pubArgs = @($proj, '-c', 'Release', '--nologo')
+if ($Version -ne '') { $pubArgs += ('-p:Version=' + $Version) }
+& dotnet publish @pubArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'RESULT=PUBLISH_FAILED'
+    exit 1
+}
+Write-Host 'STEP=PUBLISHED'
+
+# 3b. Layout check: exactly one exe with the expected name, no PDB, no stray language packs.
+$exes     = @(Get-ChildItem $pub -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+$pdbs     = @(Get-ChildItem $pub -Recurse -Filter '*.pdb' -File -ErrorAction SilentlyContinue)
+$langDirs = @(Get-ChildItem $pub -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^(cs|de|es|fr|it|ja|ko|pl|pt-BR|ru|tr|zh-Hant)$' })
+$fileCount = @(Get-ChildItem $pub -Recurse -File -ErrorAction SilentlyContinue).Count
+
+# Expected product name, from the <AssemblyName> in the Release PropertyGroup.
+# File.ReadAllText decodes UTF-8 correctly under PowerShell 5.1 (Get-Content would not).
+$asmName = ''
+try {
+    $doc = [xml][System.IO.File]::ReadAllText($proj)
+    $grp = @($doc.Project.PropertyGroup | Where-Object { $_.AssemblyName })
+    if ($grp.Count -gt 0) { $asmName = [string]$grp[-1].AssemblyName }
+} catch { }
+
+$nameOk = ($exes.Count -eq 1) -and ($asmName -ne '') -and ([System.IO.Path]::GetFileNameWithoutExtension($exes[0].Name) -eq $asmName)
+Write-Host ("STEP=LAYOUT files=" + $fileCount + " exe=" + $exes.Count + " pdb=" + $pdbs.Count + " langDirs=" + $langDirs.Count + " nameOk=" + $nameOk)
+if ($exes.Count -ne 1) { Write-Host 'RESULT=EXE_COUNT_BAD'; exit 1 }
+if (-not $nameOk) { Write-Host 'RESULT=NAME_MISMATCH'; exit 1 }
+if ($pdbs.Count -gt 0) { Write-Host 'RESULT=PDB_PRESENT'; exit 1 }
+if ($langDirs.Count -gt 0) { Write-Host 'RESULT=LANG_PACKS_PRESENT'; exit 1 }
+
+# 3c. Report the version embedded in the exe (from -Version, else the csproj default).
+#     This is the same value the UI shows at runtime, since it is read from the assembly.
+$vi = $exes[0].VersionInfo
+Write-Host ('STEP=VERSION file=' + $vi.FileVersion + ' product=' + $vi.ProductVersion)
+if ($Version -ne '' -and -not ($vi.ProductVersion -like ($Version + '*'))) {
+    Write-Host 'RESULT=VERSION_MISMATCH'
+    exit 1
+}
+
+# 4. Smoke test: launch, confirm alive, then close it.
+#    Compression makes first launch slower, so allow extra time.
+$exe  = $exes[0].FullName
+$proc = Start-Process $exe -PassThru
+Start-Sleep -Seconds 12
+if ($proc.HasExited) { Write-Host ('RESULT=NOT_RUNNING exit=' + $proc.ExitCode); exit 1 }
+Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+if (-not $proc.HasExited) { Write-Host 'RESULT=STILL_RUNNING'; exit 1 }
+Write-Host 'STEP=SMOKE_OK'
+
+# 5. Remove runtime files created by the smoke test, keeping the folder pristine.
+foreach ($f in $rtFiles) {
+    Remove-Item (Join-Path $pub $f) -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host 'RESULT=OK'

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- 纯控制台工具：不依赖 WPF/WinRT，直接复用主项目的 AMLL 客户端源码 -->
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>TtmlFetcher</RootNamespace>
+    <AssemblyName>ttmlfetch</AssemblyName>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 与主程序共用同一份搜索/缓存实现，避免接口逻辑重复维护 -->
+    <Compile Include="..\..\MusicPlayer\Services\AmllLyricsService.cs" Link="AmllLyricsService.cs" />
+  </ItemGroup>
+
+</Project>

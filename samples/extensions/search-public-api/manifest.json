@@ -1,0 +1,8 @@
+{
+  "id": "search-public-api",
+  "name": "公开平台搜索（示例）",
+  "type": "metadata",
+  "enabled": false,
+  "entry": "index.js",
+  "actions": ["search"]
+}

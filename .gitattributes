@@ -1,0 +1,33 @@
+# Normalize line endings to LF in the repository; the Windows working tree uses CRLF.
+* text=auto
+
+# Windows-only build files: keep CRLF in the working tree.
+*.sln       text eol=crlf
+*.csproj    text eol=crlf
+*.props     text eol=crlf
+*.targets   text eol=crlf
+*.ps1       text eol=crlf
+*.cmd       text eol=crlf
+*.bat       text eol=crlf
+
+*.cs        text diff=csharp
+*.xaml      text
+*.json      text
+*.md        text
+*.js        text
+*.html      text
+*.css       text
+*.manifest  text
+
+# Binaries, never converted or diffed as text.
+*.ttf   binary
+*.otf   binary
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.lwp   binary
+*.zip   binary
+*.exe   binary
+*.dll   binary

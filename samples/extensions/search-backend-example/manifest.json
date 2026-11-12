@@ -1,0 +1,20 @@
+{
+  // 示例模板：搜索后端扩展。把本目录复制到 extensions 下、改好 domains 并设 enabled=true 即可。
+  // 约定接口：GET https://{domain}{apiPath}?search={关键词}&source={平台}&page={页码}&limit={条数}
+  "id": "search-backend-example",
+  "name": "搜索后端（示例模板）",
+  "type": "search-backend",
+  "enabled": false,
+  "domains": [
+    "your-backend.example.com"
+  ],
+  "apiPath": "/lx/api/",
+  "sourceMap": {
+    "wy": "wy",
+    "tx": "tx",
+    "kg": "kg",
+    "kw": "kw",
+    "mg": "mg"
+  },
+  "musicUrlDirect": true
+}

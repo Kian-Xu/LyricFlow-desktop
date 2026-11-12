@@ -1,0 +1,28 @@
+# ---- Build output ----
+[Bb]in/
+[Oo]bj/
+[Pp]ublish/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# ---- Runtime logs / state written next to the exe ----
+*.log
+diag.log
+playlists.json
+folders.json
+session.json
+ui-state.json
+window_size.log
+window_state.txt
+
+# ---- Tool / assistant share artifacts ----
+.screenshots/
+.trae-html-share-packages/
+
+# ---- OS junk ----
+Thumbs.db
+Desktop.ini
+.DS_Store

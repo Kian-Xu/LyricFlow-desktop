@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MusicPlayer</RootNamespace>
+    <AssemblyName>MusicPlayer</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>AppIcon.ico</ApplicationIcon>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <!-- 软件版本号：这是默认值，发布时可用 -p:Version=x.y.z 覆盖 -->
+    <Version>0.6</Version>
+    <!-- 版本号不追加 git 提交号后缀，保证界面显示的是纯版本号 -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Unpackaged Win32 app: WinRT APIs (Windows.Media.*) are available via CsWinRT through the Windows TFM. -->
+  </PropertyGroup>
+
+  <!-- Release 发布：单文件 + 压缩，不产出 PDB，仅保留中文语言包，目标 win-x64 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- 发布产物名：决定 exe 文件名与文件属性里显示的名称。Debug 仍用 MusicPlayer，便于日常调试 -->
+    <AssemblyName>LyricFlow音律画壁</AssemblyName>
+    <Product>LyricFlow音律画壁</Product>
+    <AssemblyTitle>LyricFlow音律画壁</AssemblyTitle>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- WPF 依赖原生库（wpfgfx_cor3 等），一并打入单文件，运行时自解压到临时目录 -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- 不生成 PDB 调试符号 -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <!-- 只保留中文语言包，剔除其他语言的附属资源 -->
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="AppIcon.ico" />
+    <!-- 阿里巴巴普惠体（Alibaba PuHuiTi）编译期嵌入：随 exe 分发，无需系统安装。
+         Regular 用于全部界面文字与歌词译文，Bold 是歌词默认字重，Heavy 供"粗"字重设置使用。 -->
+    <Resource Include="Assets\Fonts\AlibabaPuHuiTi-Regular.ttf" />
+    <Resource Include="Assets\Fonts\AlibabaPuHuiTi-Bold.ttf" />
+    <Resource Include="Assets\Fonts\AlibabaPuHuiTi-Heavy.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="NAudio" Version="2.3.0" />
+    <PackageReference Include="Jint" Version="4.16.4" />
+  </ItemGroup>
+
+  <!-- 内置壁纸包：打包成 .lwp（zip）嵌入，首次运行时解压到本地目录，
+       与用户导入的外置包走完全相同的加载路径。源文件位于 WallpaperDefault\，
+       每次构建自动重新打包。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\default.lwp" LogicalName="default.lwp" />
+    <None Remove="WallpaperDefault\**" />
+  </ItemGroup>
+
+  <Target Name="PackDefaultWallpaper" BeforeTargets="PrepareForBuild" Condition="Exists('WallpaperDefault\index.html')">
+    <MakeDir Directories="Resources" />
+    <ZipDirectory SourceDirectory="WallpaperDefault" DestinationFile="Resources\default.lwp" Overwrite="true" />
+  </Target>
+
+</Project>

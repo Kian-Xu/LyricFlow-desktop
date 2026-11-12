@@ -1,0 +1,2025 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>歌词打轴工具</title>
+<style>
+  :root {
+    --bg: #17171c;
+    --panel: #202027;
+    --panel2: #2a2a33;
+    --border: #3a3a46;
+    --text: #e8e8ef;
+    --muted: #9a9aab;
+    --accent: #ff5c8a;
+    --accent2: #5cc8ff;
+    --ok: #59d98c;
+    --warn: #ffcf5c;
+    --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .5px; }
+  header .sub { font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  .btn {
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    transition: background .15s;
+  }
+  .btn:hover { background: #34343f; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.ghost { background: transparent; }
+  .btn.small { padding: 2px 8px; font-size: 12px; }
+  .btn.on { background: var(--accent2); border-color: var(--accent2); color: #062a3a; }
+  main { flex: 1; display: flex; min-height: 0; }
+  aside {
+    width: 300px; background: var(--panel); border-right: 1px solid var(--border);
+    padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  aside h2 { font-size: 13px; margin: 6px 0 2px; color: var(--muted); font-weight: 600; letter-spacing: .5px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .file-row { display: flex; gap: 8px; align-items: center; }
+  .file-row .btn { white-space: nowrap; }
+  .file-info { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .check-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+  .check-row input { accent-color: var(--accent); cursor: pointer; }
+  textarea, input[type=text], input[type=number] {
+    width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 13px;
+    font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 140px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .stats { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .stats .ok { color: var(--ok); }
+  .stats .warn { color: var(--warn); }
+  section.lyrics { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .toolbar {
+    display: flex; gap: 8px; align-items: center; padding: 8px 14px;
+    border-bottom: 1px solid var(--border); flex-wrap: wrap; justify-content: space-between;
+  }
+  /* 视图切换滑块按钮 */
+  .view-switch {
+    position: relative; display: inline-flex; background: var(--panel2);
+    border: 1px solid var(--border); border-radius: 999px; padding: 3px;
+  }
+  .view-switch .vs-thumb {
+    position: absolute; top: 3px; left: 3px; width: calc(50% - 3px); height: calc(100% - 6px);
+    background: var(--accent); border-radius: 999px; transition: transform .18s ease;
+  }
+  .view-switch.right .vs-thumb { transform: translateX(100%); }
+  .view-switch .vs-opt {
+    position: relative; z-index: 1; min-width: 76px; border: 0; background: transparent;
+    color: var(--muted); font-size: 12px; padding: 5px 14px; border-radius: 999px;
+    cursor: pointer; font-family: inherit; text-align: center;
+  }
+  .view-switch .vs-opt.active { color: #062a3a; font-weight: 600; }
+  .view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #viewEdit { overflow-y: auto; padding: 12px 14px; }
+  .edit-tip { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .edit-line {
+    display: flex; gap: 10px; align-items: flex-start;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+    padding: 10px 12px; margin-bottom: 6px; position: relative;
+  }
+  .edit-line:hover, .edit-line.active { background: #24242e; border-color: #4a4a5a; }
+  .edit-num {
+    flex: 0 0 24px; color: var(--muted); font-size: 15px;
+    font-family: Consolas, monospace; padding-top: 7px; text-align: right;
+  }
+  .edit-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .edit-body .edit-input {
+    width: 100%; height: 32px; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    font-family: inherit; font-size: 14px;
+  }
+  .edit-body .edit-input:focus { outline: none; border-color: var(--accent); }
+  /* 词语小方块（可直接编辑内容；覆盖全局 input 的 100% 宽度） */
+  .edit-body .word-chip {
+    width: auto; flex: 0 0 auto;
+    border: 1px solid var(--border); background: #2b2b36; color: var(--text);
+    border-radius: 6px; padding: 5px 7px; font-size: 15px; font-family: inherit;
+    text-align: center; outline: none; min-width: 26px; height: 30px;
+  }
+  .word-chip:focus { border-color: var(--accent); background: #32323e; }
+  /* 右键插入的空白单词：虚线框提示待输入 */
+  .word-chip.blank { border-style: dashed; border-color: var(--ok); }
+  /* 独立的空格词（显示"空格*N"，仅导出时保留，不参与打轴） */
+  .space-chip {
+    flex: 0 0 auto; height: 30px; padding: 0 8px; display: inline-flex;
+    align-items: center; justify-content: center; white-space: nowrap;
+    border: 1px dashed var(--border); border-radius: 6px; background: #23232b;
+    color: var(--muted); font-size: 12px;
+  }
+  /* 悬停当前行时，行尾出现"添加单词"输入框（:hover 与 JS 指针态同时生效，兼容触控/自动化） */
+  .add-word { display: none; }
+  .edit-line:hover .add-word, .edit-line:focus-within .add-word, .edit-line.hover .add-word { display: inline-block; }
+  .add-word input {
+    width: 112px; height: 30px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: #fff; color: #222; font-size: 13px;
+    font-family: inherit; outline: none;
+  }
+  .line-add {
+    flex: 0 0 28px; height: 28px; line-height: 1; padding: 0;
+    border: 1px solid transparent; border-radius: 6px; background: transparent;
+    color: #7cae93; font-size: 17px; cursor: pointer; font-family: inherit;
+  }
+  .line-add:hover { border-color: var(--border); }
+  .line-add.on { background: #2f9e5f; color: #fff; }
+  /* 加号触发的插入新行提示条 */
+  .insert-bar {
+    text-align: center; font-size: 12px; color: var(--muted);
+    border: 1px dashed var(--border); border-radius: 6px;
+    padding: 6px; margin: 4px 2px; cursor: pointer;
+  }
+  .insert-bar:hover { color: var(--text); border-color: var(--accent); }
+  /* 右键菜单 */
+  .ctx-menu {
+    position: fixed; z-index: 400; display: none; min-width: 168px; padding: 4px;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  }
+  .ctx-menu.show { display: block; }
+  .ctx-menu .ctx-item {
+    display: block; width: 100%; text-align: left; border: 0; background: transparent;
+    color: var(--text); font-size: 13px; font-family: inherit;
+    padding: 7px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+  }
+  .ctx-menu .ctx-item:hover { background: #34343f; }
+  .ctx-menu .ctx-item.danger { color: var(--danger); }
+  .ctx-menu .ctx-item:disabled { color: #6b6b7a; cursor: default; background: transparent; }
+
+
+  .kbd { display:inline-block; border:1px solid var(--border); border-bottom-width:2px; border-radius:4px; padding:0 6px; font-size:11px; font-family:Consolas,monospace; color:var(--accent2); background:var(--panel2); }
+  .hint { font-size: 12px; color: var(--muted); }
+  .lyric-preview {
+    height: 30%; min-height: 120px; overflow: hidden; position: relative;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 10px 24px; text-align: center;
+  }
+  .lyric-preview .pre-line { font-size: 30px; line-height: 1.6; max-width: 90%; word-break: break-all; }
+  .lyric-preview .pre-unit { border-radius: 6px; padding: 0 3px; transition: background .08s, color .08s; }
+  .lyric-preview .pre-unit.on { background: var(--accent2); color: #062a3a; }
+  .lyric-preview .pre-row { font-size: 20px; line-height: 1.7; max-width: 92%; word-break: break-all; opacity: .45; transition: opacity .12s; }
+  .lyric-preview .pre-row.cur { opacity: 1; font-weight: 600; color: var(--warn); }
+  .lyric-preview .pre-row.play { opacity: 1; color: var(--accent); }
+  .lyric-preview .pre-dots { color: var(--muted); font-size: 14px; line-height: 1; }
+  .lyric-preview .pre-meta { position: absolute; top: 8px; left: 14px; font-size: 12px; color: var(--muted); }
+  .lyric-preview .pre-empty { color: var(--muted); font-size: 14px; }
+  .lyric-preview .pre-bar {
+    position: absolute; bottom: 0; left: 0; height: 4px; width: 0%;
+    background: var(--accent); transition: width .08s linear;
+  }
+  .lyric-list { flex: 1; overflow-y: auto; padding: 12px 14px; }
+  .lyric-line {
+    border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px;
+    background: var(--panel); padding: 8px 10px; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .lyric-line:hover { border-color: #4a4a5a; }
+  .lyric-line.active { border-color: var(--accent); background: #26262e; }
+  .lyric-line.current { border-color: var(--warn); }
+  .line-top { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
+  .line-idx { color: var(--muted); font-size: 11px; min-width: 26px; font-family: Consolas, monospace; }
+  .line-num { color: var(--muted); font-size: 15px; font-family: Consolas, monospace; }
+  .line-num.timed { color: var(--ok); }
+  .line-actions { margin-left: auto; display: flex; gap: 4px; }
+  .line-actions .btn.small { opacity: .8; }
+  .line-actions .btn.small:hover { opacity: 1; }
+  .line-text { font-size: 14px; line-height: 1.8; margin: 2px 0 6px; user-select: text; }
+  .unit {
+    display: inline-block; border-radius: 5px; padding: 0 3px; margin: 0 1px;
+    transition: background .1s; font-size: 15px;
+  }
+  .unit.cur { background: rgba(255,92,138,.28); box-shadow: inset 0 0 0 1px var(--accent); }
+  .unit.timed { color: var(--ok); }
+  .unit.untimed { color: #6b6b7a; }
+  .unit.playing { background: var(--accent2); color: #062a3a; }
+  .unit .t { display: none; font-size: 10px; color: var(--muted); font-family: Consolas, monospace; vertical-align: super; margin-left: 1px; }
+  .unit.timed .t { display: inline; }
+  /* 增强 LRC：词条模式 —— 行高 100px，词框固定 160px，整行居中 */
+  .line-text.wordmode {
+    display: flex; justify-content: center; align-items: stretch;
+    height: 100px; margin: 6px 0; user-select: none;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  /* 行内横向滚动条隐藏（滚动仍可用，避免打断词条视觉） */
+  .line-text.wordmode::-webkit-scrollbar { height: 0; width: 0; }
+  .line-text.wordmode .unit {
+    width: 160px; flex: 0 0 160px; margin: 0 2px; padding: 4px 6px;
+    display: flex; flex-direction: column; align-items: stretch;
+    border: 1px solid var(--border); border-radius: 6px; background: #1b1b22;
+    overflow: hidden;
+  }
+  .line-text.wordmode .unit .t {
+    display: block; font-size: 15px; line-height: 1.35; color: var(--muted);
+    font-family: Consolas, monospace; white-space: nowrap; text-align: center;
+  }
+  .line-text.wordmode .unit.timed .t { color: var(--ok); }
+  .line-text.wordmode .unit .w {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    font-size: 24px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .line-text.wordmode .unit.cur { border-color: var(--accent); background: rgba(255,92,138,.18); }
+  .line-text.wordmode .unit.playing { border-color: var(--accent2); background: var(--accent2); color: #062a3a; }
+  /* 词太多而超宽的行：改为左对齐，避免居中把行首裁到不可见区域 */
+  .line-text.wordmode.long { justify-content: flex-start; }
+  .line-time-row { display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .line-time-row .val { color: var(--ok); font-family: Consolas, monospace; }
+  .line-time-row .val.none { color: var(--warn); }
+  .empty { text-align:center; color: var(--muted); padding: 40px 20px; font-size: 13px; line-height: 1.8; }
+  .toast {
+    position: fixed; top: 14px; right: 14px; z-index: 999;
+    background: var(--panel2); border: 1px solid var(--border); border-left: 3px solid var(--accent2);
+    color: var(--text); padding: 10px 16px; border-radius: 8px; font-size: 13px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.4); max-width: 360px; opacity: 0; transform: translateY(-8px);
+    transition: opacity .2s, transform .2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-left-color: var(--danger); }
+  .toast.ok { border-left-color: var(--ok); }
+  /* player */
+  .player {
+    background: var(--panel); border-top: 1px solid var(--border);
+    padding: 10px 16px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .player-top { display: flex; gap: 10px; align-items: center; }
+  .player-bottom { display: flex; gap: 10px; align-items: center; }
+  #timeDisplay { font-family: Consolas, monospace; font-size: 13px; color: var(--muted); white-space: pre; }
+  #scrub {
+    flex: 1; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px;
+    background: linear-gradient(to right, var(--accent) var(--progress,0%), var(--border) var(--progress,0%));
+    outline: none; cursor: pointer;
+  }
+  #scrub::-webkit-slider-thumb { -webkit-appearance:none; width: 14px; height: 14px; border-radius:50%; background:#fff; border:2px solid var(--accent); }
+  audio { display: none; }
+  .dialog-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+    align-items: center; justify-content: center; z-index: 200;
+  }
+  .dialog-overlay.show { display: flex; }
+  .dialog {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    width: 640px; max-width: 92vw; max-height: 84vh; display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .dialog h3 { margin: 0; padding: 12px 16px; font-size: 15px; border-bottom: 1px solid var(--border); }
+  .dialog-body { padding: 14px 16px; overflow-y: auto; }
+  .dialog-body textarea { min-height: 300px; }
+  .dialog-footer { padding: 10px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; }
+  #exportPreview { white-space: pre-wrap; font-family: Consolas, monospace; font-size: 12px; background: var(--panel2); padding: 10px; border-radius: 6px; max-height: 300px; overflow-y: auto; user-select: text; }
+  .dropdown { position: relative; }
+  .dropdown-menu {
+    display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 300;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(0,0,0,.45); padding: 6px; min-width: 100%; flex-direction: column; gap: 4px;
+  }
+  .dropdown.open .dropdown-menu { display: flex; }
+  .dropdown-menu .btn { text-align: left; white-space: nowrap; }
+  .dropdown-menu .btn:hover { background: #3a3a48; }
+</style>
+</head>
+<body>
+<header>
+  <h1>歌词打轴工具</h1>
+  <span class="sub" id="statusText">未加载歌词 / 未加载音频</span>
+  <span class="sub" id="modeLabel" style="color:var(--accent)"></span>
+</header>
+
+<main>
+  <aside>
+    <h2>① 素材</h2>
+    <div class="file-row">
+      <button class="btn primary" id="btnAudio">选择音频</button>
+      <input type="file" id="audioInput" accept="audio/*" style="display:none">
+      <button class="btn" id="btnLyricFile">歌词文件</button>
+      <input type="file" id="lyricInput" accept=".lrc,.lrcx,.txt,text/plain,application/xml" style="display:none">
+    </div>
+    <div class="file-info" id="audioInfo">未选择音频文件</div>
+    <div class="file-info" id="lyricInfo">未选择歌词文件</div>
+    <label class="check-row" title="勾选后导入 LRC 会保留每行时间戳；取消则忽略时间戳，从零开始打轴">
+      <input type="checkbox" id="chkKeepTime" checked>
+      导入 LRC 后保留时间戳
+    </label>
+
+    <h2>② 歌词来源</h2>
+    <div class="dropdown" id="ddNew">
+      <button class="btn primary" id="btnNewFile" style="width:100%">＋ 新建文件</button>
+      <div class="dropdown-menu" id="ddNewMenu">
+        <button class="btn" data-new="line">新建 LRC（按行打轴）</button>
+        <button class="btn" data-new="word">新建增强 LRC（逐字打轴）</button>
+      </div>
+    </div>
+    <button class="btn" id="btnCreateText">从纯文本创建歌词</button>
+    <button class="btn ghost" id="btnResplit" disabled>重新自动分词</button>
+    <div class="field">
+      <label>歌名（导出文件名/元信息，可留空）</label>
+      <input type="text" id="songTitle" placeholder="例如：平凡之路">
+    </div>
+
+    <h2>③ 打轴</h2>
+    <div class="stats" id="stats"></div>
+    <div class="row" id="wordNavRow" style="display:none">
+      <button class="btn" id="btnPrevWord" title="上一个字/词">◀</button>
+      <button class="btn" id="btnPlay">▶ 播放/暂停 (空格)</button>
+      <button class="btn" id="btnNextWord" title="下一个字/词">▶</button>
+    </div>
+    <div class="field">
+      <label>跳转（K: -5s / L: +5s）</label>
+      <div class="row">
+        <button class="btn" id="btnK">K -5s</button>
+        <button class="btn" id="btnL">L +5s</button>
+      </div>
+    </div>
+
+    <h2>导出</h2>
+    <button class="btn primary" id="btnExport" style="width:100%">导出 LRC</button>
+    <div class="file-info">导出格式跟随当前模式（普通 LRC 或增强 LRC）。文件将保存到浏览器下载目录，完成后请移动到本工具所在文件夹（LRC 目录）。</div>
+  </aside>
+
+  <section class="lyrics">
+    <div class="toolbar">
+      <span class="hint" id="hintText"></span>
+      <div class="view-switch" id="viewSwitch" title="切换打轴 / 编辑歌词">
+        <span class="vs-thumb"></span>
+        <button class="vs-opt active" data-view="timing">打轴</button>
+        <button class="vs-opt" data-view="edit">编辑歌词</button>
+      </div>
+    </div>
+    <div class="view" id="viewTiming">
+      <div class="lyric-preview" id="lyricPreview">
+        <div class="pre-empty">选择一行歌词后在此预览（播放时逐字高亮）</div>
+      </div>
+      <div class="lyric-list" id="lyricList">
+        <div class="empty">点击「选择音频」加载歌曲，再通过「歌词文件」或「从纯文本创建歌词」导入歌词后开始打轴。</div>
+      </div>
+    </div>
+    <div class="view" id="viewEdit" style="display:none">
+      <div class="edit-list" id="editList"></div>
+    </div>
+  </section>
+</main>
+
+<div class="player">
+  <div class="player-top">
+    <button class="btn" id="btnPlay2">▶</button>
+    <span id="timeDisplay">00:00.000 / 00:00.000</span>
+  </div>
+  <div class="player-bottom">
+    <input type="range" id="scrub" min="0" max="100" value="0" step="0.01">
+  </div>
+</div>
+
+<!-- 纯文本创建对话框 -->
+<div class="dialog-overlay" id="dlgText">
+  <div class="dialog">
+    <h3>从纯文本创建歌词</h3>
+    <div class="dialog-body">
+      <textarea id="dlgTextArea" placeholder="在此粘贴歌词，每行一句。&#10;例如：&#10;徘徊着的 在路上的&#10;你要走吗 Via Via&#10;点击「导入并自动分词」后，每个字/单词会拆开，即可开始逐字打轴。"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="btnTextOk">导入并自动分词</button>
+        <button class="btn ghost" id="btnTextCancel">取消</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 导出预览对话框 -->
+<div class="dialog-overlay" id="dlgExport">
+  <div class="dialog">
+    <h3 id="dlgExportTitle">导出预览</h3>
+    <div class="dialog-body">
+      <div id="exportPreview"></div>
+    </div>
+    <div class="dialog-footer">
+      <button class="btn" id="btnExportCopy">复制</button>
+      <button class="btn primary" id="btnExportSave">保存到文件</button>
+      <button class="btn ghost" id="btnExportClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="ctx-menu" id="ctxMenu"></div>
+<div class="toast" id="toast"></div>
+<audio id="audio"></audio>
+
+<script>
+"use strict";
+/* ============ 状态 ============ */
+const state = {
+  mode: "line",            // "line" | "word"（line=普通LRC按行，word=增强LRC逐字）
+  view: "timing",          // "timing" 打轴页 | "edit" 编辑歌词页
+  editInsert: null,        // { li } 编辑页中"插入新行"的锚点行
+  lines: [],               // { text, units:[{text,start,end}] , lineStart, lineEnd }
+  cursor: null,            // { li, ui }  当前打轴光标
+  audio: null,
+  audioName: "",
+  lyricName: "",
+  offset: 0,               // 全局偏移（毫秒），高级 LRC [offset:]
+  undoStack: [],
+};
+
+const $ = id => document.getElementById(id);
+const audioEl = $("audio");
+
+/* ============ 工具函数 ============ */
+function fmt(ms) {
+  if (ms == null || isNaN(ms)) return "--:--.--";
+  const sign = ms < 0 ? "-" : "";
+  ms = Math.abs(ms);
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const c = Math.floor((ms % 1000) / 10);
+  return sign + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + "." + String(c).padStart(2, "0");
+}
+function fmtFull(ms) {
+  if (ms == null || isNaN(ms)) return "--:--.---";
+  const sign = ms < 0 ? "-" : "";
+  ms = Math.abs(ms);
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const c = Math.floor(ms % 1000);
+  return sign + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + "." + String(c).padStart(3, "0");
+}
+function parseTimeStr(str) { // 接受 mm:ss.xx 或 mm:ss.xxx
+  if (str == null) return null;
+  const m = String(str).trim().match(/^(\d+):(\d{1,2})\.(\d{1,3})$/);
+  if (!m) return null;
+  return (+m[1]) * 60000 + (+m[2]) * 1000 + (+m[3]) * (m[3].length === 2 ? 10 : 1);
+}
+
+/* ============ 分词 ============ */
+// 将一行歌词拆成字/词单元：中文按字，英文按单词（词内不含空格）
+// 标点集合：这些标点不与空格分离，而是并入相邻词
+const PUNCT_SET = new Set(
+  ("，。？！、；：" + "\u201c\u201d\u2018\u2019" + "（）【】《》〈〉…—～·" + "!?,.;:'\\\"()[]{}<>@#$%&*/=|^~`").split("")
+);
+
+function isPunct(ch) {
+  return PUNCT_SET.has(ch);
+}
+
+// blank=新插入还未输入内容的单词（文本为空但不是空格词）
+function isSpaceUnit(u) {
+  return !!u && !u.blank && /^\s*$/.test(u.text);
+}
+
+function tokenizeLine(text) {
+  return tokenizeFragment(text.trim());
+}
+
+// 按空白/非空白交替切分：空白段单独成为一个"空格词"，非空白段按分词规则拆开
+// 首尾空格也会保留（行尾"添加单词"输入框需要）
+function tokenizeFragment(text) {
+  if (!text) return [];
+  const units = [];
+  for (const part of text.split(/(\s+)/)) {
+    if (!part) continue;
+    if (/^\s+$/.test(part)) {
+      units.push({ text: part, start: null, end: null });
+      continue;
+    }
+    units.push(...splitBlock(part));
+  }
+  return units;
+}
+
+// 行内第一个/最后一个"可打轴"的词（跳过空格词）
+function firstSoundIndex(line) {
+  for (let i = 0; i < line.units.length; i++) if (!isSpaceUnit(line.units[i])) return i;
+  return -1;
+}
+function lastSoundIndex(line) {
+  for (let i = line.units.length - 1; i >= 0; i--) if (!isSpaceUnit(line.units[i])) return i;
+  return -1;
+}
+// 把任意词索引对齐到最近的可打轴词（优先向后，其次向前）
+function nearestSoundCursor(li, ui) {
+  const line = state.lines[li];
+  if (!line) return null;
+  const start = Math.max(0, Math.min(ui, line.units.length - 1));
+  if (line.units[start] && !isSpaceUnit(line.units[start])) return { li, ui: start };
+  for (let i = start + 1; i < line.units.length; i++) if (!isSpaceUnit(line.units[i])) return { li, ui: i };
+  for (let i = start - 1; i >= 0; i--) if (!isSpaceUnit(line.units[i])) return { li, ui: i };
+  return null;
+}
+
+// 将一个无空格的块拆成单元，标点按规则向左/右并入相邻词
+function splitBlock(b) {
+  // 判断是否为“中文为主”的块
+  const cjkRe = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
+  const tokens = [];
+  let i = 0;
+  const n = b.length;
+  // 中文为主：每个 CJK 字一个单元，英文词整体
+  if (cjkRe.test(b)) {
+    while (i < n) {
+      const ch = b[i];
+      if (cjkRe.test(ch)) {
+        // 中文引号（如“）与中文主体同块时并入前一个字符
+        tokens.push({ t: ch });
+        i++;
+      } else if (/[A-Za-z]/.test(ch)) {
+        // 英文词（含 ' 如 I'm）
+        let j = i + 1;
+        while (j < n && /[A-Za-z']/.test(b[j])) j++;
+        tokens.push({ t: b.slice(i, j) });
+        i = j;
+      } else if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[0-9.,]/.test(b[j])) j++;
+        tokens.push({ t: b.slice(i, j) });
+        i = j;
+      } else if (isPunct(ch)) {
+        // 标点：若有前一个 token 则并入其末尾，否则并入下一个（用占位符标记）
+        if (tokens.length > 0) tokens[tokens.length - 1].t += ch;
+        else tokens.push({ t: ch, lead: true });
+        i++;
+      } else {
+        tokens.push({ t: ch });
+        i++;
+      }
+    }
+  } else {
+    // 非中文块：先按英文词/数字切分，其余字符为标点
+    while (i < n) {
+      const ch = b[i];
+      if (/[A-Za-z]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[A-Za-z']/.test(b[j])) j++;
+        tokens.push({ t: b.slice(i, j) });
+        i = j;
+      } else if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[0-9.,]/.test(b[j])) j++;
+        tokens.push({ t: b.slice(i, j) });
+        i = j;
+      } else if (isPunct(ch)) {
+        if (tokens.length > 0) tokens[tokens.length - 1].t += ch;
+        else tokens.push({ t: ch, lead: true });
+        i++;
+      } else {
+        tokens.push({ t: ch });
+        i++;
+      }
+    }
+  }
+  // 处理前导标点（并入下一 token 开头）
+  for (let k = 0; k < tokens.length; k++) {
+    if (tokens[k].lead) {
+      const merged = k + 1 < tokens.length ? tokens[k + 1] : null;
+      if (merged) {
+        merged.t = tokens[k].t + merged.t;
+        tokens.splice(k, 1);
+        k--;
+      }
+    }
+  }
+  return tokens.map(x => ({ text: x.t, start: null, end: null }));
+}
+
+/* ============ 导入 ============ */
+function loadTextLyrics(text) {
+  const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  state.lines = rawLines.map(t => ({ text: t, units: tokenizeLine(t), lineStart: null, lineEnd: null }));
+  state.editInsert = null;
+  state.cursor = firstUntimedUnit();
+  state.lyricName = "";
+  renderAll();
+  toast("已导入 " + rawLines.length + " 行歌词" + (state.mode === "word" ? "，已自动分词，可逐字打轴" : "（按行模式打轴）"), "ok");
+}
+
+function loadLrcContent(text, name) {
+  const { timed, meta } = parseLRC(text);
+  // 只保留有时间戳的歌词行（普通 LRC 只含时间戳行）
+  if (timed.length === 0) { toast("未解析到任何带时间戳的歌词行", "err"); return; }
+  // 设置项：导入后是否保留时间戳
+  const keepTime = $("chkKeepTime").checked;
+  // 导入后沿用当前模式：增强 LRC 下按逐字展示，普通 LRC 下按行展示
+  state.lines = [];
+  for (const { time, text: t } of timed) {
+    state.lines.push({
+      text: t,
+      units: tokenizeLine(t),
+      lineStart: keepTime ? time : null,
+      lineEnd: null
+    });
+  }
+  if (keepTime && meta.offset != null) state.offset = meta.offset;
+  else state.offset = 0;
+  state.editInsert = null;
+  state.lyricName = name;
+  state.cursor = firstUntimedUnit();
+  renderAll();
+  const modeTip = state.mode === "word" ? "增强 LRC（逐字），可继续逐字打轴" : "普通 LRC（按行）";
+  toast("已导入 " + state.lines.length + " 行 · " + modeTip + " · " +
+    (keepTime ? "已保留原时间戳" : "已丢弃原时间戳，从零开始打轴"), "ok");
+}
+
+// 导入 .lrcx（增强 LRC 逐字 XML）；keepTime 时还原行/词时间戳，否则清空
+function loadLrcxContent(text, name) {
+  const parsed = parseLRCX(text);
+  if (!parsed || !parsed.lines.length) { toast("未解析到有效的 .lrcx 逐字歌词", "err"); return; }
+  const keepTime = $("chkKeepTime").checked;
+  state.mode = "word";
+  state.lines = parsed.lines.map(ln => ({
+    text: ln.text,
+    units: keepTime
+      ? ln.units.map(u => ({ text: u.text, start: u.start, end: u.end }))
+      : ln.units.map(u => ({ text: u.text, start: null, end: null })),
+    lineStart: keepTime ? ln.start : null,
+    lineEnd: keepTime ? ln.end : null
+  }));
+  state.offset = keepTime && parsed.meta.offset != null ? parsed.meta.offset : 0;
+  state.editInsert = null;
+  state.lyricName = name;
+  state.undoStack = [];
+  if (!$("songTitle").value.trim() && parsed.meta.title) $("songTitle").value = parsed.meta.title;
+  state.cursor = keepTime ? (state.lines.length ? (nearestSoundCursor(0, 0) || { li: 0, ui: 0 }) : null) : firstUntimedUnit();
+  renderAll();
+  toast("已导入 " + state.lines.length + " 行逐字歌词 · 增强 LRC（逐字），可继续逐字打轴 · " +
+    (keepTime ? "已保留并同步原时间戳" : "已丢弃原时间戳，从零开始打轴"), "ok");
+}
+
+function parseLRCX(text) {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.querySelector("lyric");
+  if (!root) return null;
+  const meta = {};
+  const titleEl = root.querySelector("meta > title");
+  if (titleEl) meta.title = titleEl.textContent.trim();
+  const offEl = root.querySelector("meta > offset");
+  if (offEl) meta.offset = toMsOrNull(offEl.textContent.trim());
+  const lines = [];
+  for (const ln of root.querySelectorAll("line")) {
+    const units = [];
+    for (const w of ln.querySelectorAll("w")) {
+      units.push({ text: w.textContent, start: toMsOrNull(w.getAttribute("start")), end: toMsOrNull(w.getAttribute("end")) });
+    }
+    if (!units.length) continue;
+    const normalized = ensureSpaceUnits(units);
+    lines.push({
+      text: joinUnitText(normalized),
+      units: normalized,
+      start: toMsOrNull(ln.getAttribute("start")),
+      end: toMsOrNull(ln.getAttribute("end"))
+    });
+  }
+  return { meta, lines };
+}
+
+// 让导入的词序列带上显式的"空格词"：词内空白拆成独立空格词，
+// 英文/数字词之间若无显式空格则补一个空格词，从而与编辑页布局一致
+function ensureSpaceUnits(units) {
+  const split = [];
+  for (const u of units) {
+    for (const part of String(u.text).split(/(\s+)/)) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) split.push({ text: part, start: null, end: null });
+      else split.push({ text: part, start: u.start, end: u.end });
+    }
+  }
+  const out = [];
+  for (let i = 0; i < split.length; i++) {
+    if (i > 0 && !isSpaceUnit(split[i - 1]) && !isSpaceUnit(split[i]) && needsSpaceChip(split[i - 1], split[i])) {
+      out.push({ text: " ", start: null, end: null });
+    }
+    out.push(split[i]);
+  }
+  return out;
+}
+
+function toMsOrNull(v) {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// 还原行的可读文本：相邻两个英文/数字词之间补一个空格
+function joinUnitText(units) {
+  let s = "";
+  for (const u of units) {
+    if (s && /[A-Za-z0-9]/.test(s.slice(-1)) && /^[A-Za-z0-9]/.test(u.text)) s += " ";
+    s += u.text;
+  }
+  return s;
+}
+
+function parseLRC(text) {
+  const timed = [];
+  const meta = {};
+  const metaRe = /^\[(\w+):(.*)\]$/;
+  const timeRe = /\[(\d{1,2}):(\d{1,2})[.:](\d{1,3})\]/g;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const mt = trimmed.match(metaRe);
+    if (mt) {
+      const key = mt[1].toLowerCase(), val = mt[2].trim();
+      if (key === "ti" || key === "ar" || key === "al" || key === "by" || key === "offset") meta[key] = val;
+      continue;
+    }
+    let m, times = [], lastIdx = 0;
+    while ((m = timeRe.exec(trimmed))) {
+      times.push((+m[1]) * 60000 + (+m[2]) * 1000 + (+m[3]) * (m[3].length === 2 ? 10 : 1));
+      lastIdx = m.index + m[0].length;
+    }
+    if (times.length) {
+      const content = trimmed.slice(lastIdx);
+      for (const t of times) timed.push({ time: t, text: content });
+    }
+  }
+  timed.sort((a, b) => a.time - b.time);
+  return { timed, meta };
+}
+
+/* ============ 光标/统计 ============ */
+function firstUntimedUnit() {
+  if (!state.lines.length) return null;
+  if (state.mode === "line") {
+    // 普通 LRC：找第一个未标开始时间的行
+    for (let li = 0; li < state.lines.length; li++) {
+      if (state.lines[li].lineStart == null) return { li, ui: 0 };
+    }
+    return null;
+  }
+  for (let li = 0; li < state.lines.length; li++) {
+    const line = state.lines[li];
+    for (let ui = 0; ui < line.units.length; ui++) {
+      if (isSpaceUnit(line.units[ui])) continue;
+      if (line.units[ui].start == null) return { li, ui };
+    }
+  }
+  return null;
+}
+
+function currentUnit() {
+  if (!state.cursor) return null;
+  const line = state.lines[state.cursor.li];
+  if (!line) return null;
+  const u = line.units[state.cursor.ui];
+  return (u && !isSpaceUnit(u)) ? u : null;
+}
+
+function moveCursorToNextLine() {
+  if (!state.cursor) { state.cursor = firstUntimedUnit(); if (!state.cursor) { toast("所有行已完成打轴"); return; } renderAll(); return; }
+  const { li } = state.cursor;
+  // 普通 LRC：跳到下一个未标开始时间的行
+  for (let nl = li + 1; nl < state.lines.length; nl++) {
+    if (state.lines[nl].lineStart == null) { state.cursor = { li: nl, ui: 0 }; renderAll(); return; }
+  }
+  toast("已是最后一行");
+  renderAll();
+}
+
+function stats() {
+  // 空格词不参与打轴统计
+  const totalUnits = state.lines.reduce((a, l) => a + l.units.filter(u => !isSpaceUnit(u)).length, 0);
+  const timedUnits = state.lines.reduce((a, l) => a + l.units.filter(u => !isSpaceUnit(u) && u.start != null && u.end != null).length, 0);
+  const timedLines = state.lines.filter(l => l.lineStart != null).length;
+  return { totalUnits, timedUnits, timedLines, totalLines: state.lines.length };
+}
+
+/* ============ 打轴操作 ============ */
+function pushUndo() {
+  state.undoStack.push(JSON.stringify(state.lines));
+  if (state.undoStack.length > 200) state.undoStack.shift();
+}
+function undo() {
+  if (!state.undoStack.length) { toast("没有可撤销的操作", "err"); return; }
+  state.lines = JSON.parse(state.undoStack.pop());
+  state.cursor = firstUntimedUnit();
+  renderAll();
+  toast("已撤销");
+}
+
+function audioTimeMs() { return audioEl.currentTime ? Math.round(audioEl.currentTime * 1000) : 0; }
+
+// F：记录当前行（line模式）或当前字（word模式）的开始时间，并跳转
+function actionStart() {
+  if (!state.lines.length) { toast("请先导入歌词", "err"); return; }
+  if (!state.cursor) {
+    state.cursor = firstUntimedUnit();
+    if (!state.cursor) { toast(state.mode === "line" ? "所有行已完成打轴" : "所有字/词已完成打轴", "err"); return; }
+  }
+  const t = audioTimeMs();
+  const line = state.lines[state.cursor.li];
+  pushUndo();
+  if (state.mode === "line") {
+    line.lineStart = t;
+    toast("行 " + (state.cursor.li + 1) + " 开始：" + fmt(t), "ok");
+    moveCursorToNextLine();
+  } else {
+    const u = line.units[state.cursor.ui];
+    if (!u) { toast("当前行没有可打轴的字", "err"); return; }
+    u.start = t;
+    // 第一个可打轴的词即行开始（空格词跳过）
+    if (firstSoundIndex(line) === state.cursor.ui) line.lineStart = t;
+    toast("字[" + u.text + "] 开始：" + fmt(t) + "（按 G 记录结束并跳到下一词）", "ok");
+    // F 仅记录开始时间，不跳词
+  }
+}
+
+// G：记录当前字的结束时间，跳到下一词并自动记录下一词的开始时间
+function actionEndNext() {
+  if (state.mode !== "word") return;
+  if (!state.cursor || !state.lines.length) { toast("请先按 F 记录起始", "err"); return; }
+  const t = audioTimeMs();
+  const line = state.lines[state.cursor.li];
+  const u = line.units[state.cursor.ui];
+  pushUndo();
+  u.end = t;
+  // 最后一个可打轴的词即行结束（空格词跳过）
+  if (lastSoundIndex(line) === state.cursor.ui) line.lineEnd = t;
+  // 跳到相邻的下一个词，并记录其开始时间
+  const next = nextWordPos(state.cursor.li, state.cursor.ui);
+  if (next) {
+    const nl = state.lines[next.li];
+    const nu = nl.units[next.ui];
+    nu.start = t;
+    // 跨行：新行第一词的开始即行开始
+    if (next.li !== state.cursor.li && nl.lineStart == null) nl.lineStart = t;
+    state.cursor = next;
+    toast("字[" + u.text + "] 结束：" + fmt(t) + " · 字[" + nu.text + "] 开始：" + fmt(t), "ok");
+  } else {
+    toast("字[" + u.text + "] 结束：" + fmt(t) + "（已是最后一词）", "ok");
+  }
+  renderAll();
+}
+
+// (li, ui) 之后紧邻的下一个"可打轴"词（跳过空格词、空行）；没有则返回 null
+function nextWordPos(li, ui) {
+  const line = state.lines[li];
+  for (let i = ui + 1; i < line.units.length; i++) {
+    if (!isSpaceUnit(line.units[i])) return { li, ui: i };
+  }
+  for (let nl = li + 1; nl < state.lines.length; nl++) {
+    const l = state.lines[nl];
+    for (let i = 0; i < l.units.length; i++) {
+      if (!isSpaceUnit(l.units[i])) return { li: nl, ui: i };
+    }
+  }
+  return null;
+}
+
+// (li, ui) 之前紧邻的上一个"可打轴"词（跳过空格词、空行）；没有则返回 null
+function prevWordPos(li, ui) {
+  const line = state.lines[li];
+  for (let i = ui - 1; i >= 0; i--) {
+    if (!isSpaceUnit(line.units[i])) return { li, ui: i };
+  }
+  for (let pl = li - 1; pl >= 0; pl--) {
+    const l = state.lines[pl];
+    for (let i = l.units.length - 1; i >= 0; i--) {
+      if (!isSpaceUnit(l.units[i])) return { li: pl, ui: i };
+    }
+  }
+  return null;
+}
+
+// J 键：词之间 / 行之间的间隙（毫秒）
+const GAP_MS = 50;
+
+// J：把当前词的开始时间设为上一个词的结束时间 + 间隙；若为行首词，本行开始时间同规则
+function actionSnapStart() {
+  if (state.mode !== "word") return;
+  if (!state.cursor || !state.lines.length) { toast("请先选中一个词", "err"); return; }
+  const prev = prevWordPos(state.cursor.li, state.cursor.ui);
+  if (!prev) { toast("已是第一个词，没有上一个词", "err"); return; }
+  const pl = state.lines[prev.li];
+  const pu = pl.units[prev.ui];
+  if (pu.end == null) { toast("上一个词[" + pu.text + "] 还没有结束时间", "err"); return; }
+  const t = pu.end + GAP_MS;
+  const line = state.lines[state.cursor.li];
+  const u = line.units[state.cursor.ui];
+  pushUndo();
+  u.start = t;
+  if (firstSoundIndex(line) === state.cursor.ui) {
+    // 行首词：本行开始 = 相邻上一行的结束 + 同一间隙
+    const prevLineEnd = pl.lineEnd != null ? pl.lineEnd : pu.end;
+    line.lineStart = prevLineEnd + GAP_MS;
+  }
+  toast("字[" + u.text + "] 开始：" + fmt(t) + "（上词结束 +" + (GAP_MS / 1000) + "s）", "ok");
+  renderAll();
+}
+
+// H：记录当前字的结束时间，跳到相邻的下一个词（不记录其开始时间）
+function actionEndJump() {
+  if (state.mode !== "word") return;
+  if (!state.cursor || !state.lines.length) { toast("请先按 F 记录起始", "err"); return; }
+  const t = audioTimeMs();
+  const line = state.lines[state.cursor.li];
+  const u = line.units[state.cursor.ui];
+  pushUndo();
+  u.end = t;
+  if (lastSoundIndex(line) === state.cursor.ui) line.lineEnd = t;
+  const next = nextWordPos(state.cursor.li, state.cursor.ui);
+  if (next) {
+    state.cursor = next;
+    const nu = state.lines[next.li].units[next.ui];
+    toast("字[" + u.text + "] 结束：" + fmt(t) + " · 已跳到字[" + nu.text + "]", "ok");
+  } else {
+    toast("字[" + u.text + "] 结束：" + fmt(t) + "（已是最后一词）", "ok");
+  }
+  renderAll();
+}
+
+function jump(sec) {
+  if (!audioEl.src) { toast("请先选择音频文件", "err"); return; }
+  const t = Math.max(0, Math.min(audioEl.duration || 0, audioEl.currentTime + sec));
+  audioEl.currentTime = t;
+}
+
+/* ============ 播放 ============ */
+function togglePlay() {
+  if (!audioEl.src) { toast("请先选择音频文件", "err"); return; }
+  if (audioEl.paused) audioEl.play(); else audioEl.pause();
+}
+
+/* ============ 渲染 ============ */
+function renderAll() {
+  renderLyrics();
+  renderStats();
+  renderStatus();
+  renderCursorButtons();
+  renderModeUi();
+  renderPreview();
+  renderView();
+}
+
+/* ============ 视图切换（打轴 / 编辑歌词） ============ */
+function renderView() {
+  const edit = state.view === "edit";
+  $("viewTiming").style.display = edit ? "none" : "flex";
+  $("viewEdit").style.display = edit ? "flex" : "none";
+  $("viewSwitch").classList.toggle("right", edit);
+  document.querySelectorAll("#viewSwitch .vs-opt").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === state.view);
+  });
+  if (edit) {
+    $("hintText").innerHTML = '编辑歌词内容（输入后立即同步到打轴页） · 悬停行尾可添加单词 · 右侧 ＋ 在该行上/下方插入新行 · 右键单词/歌词行可插入、删除、合并、复制';
+    renderEditList();
+  } else {
+    state.editInsert = null;
+  }
+}
+
+// 估算词块显示宽度（中文按 2 个字符宽）
+function displayWidth(s) {
+  let n = 0;
+  for (const ch of s) n += /[\u2e80-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 2 : 1;
+  return Math.max(1, n);
+}
+
+// 两个相邻词之间是否需要显示"空格词"（英文/数字之间）
+function needsSpaceChip(a, b) {
+  const x = a.text.trimEnd(), y = b.text.trimStart();
+  if (!x || !y) return false;
+  const c = x[x.length - 1], d = y[0];
+  return (/[A-Za-z0-9]/.test(c) || ",.;:!?)]".includes(c)) && /[A-Za-z0-9("']/.test(d);
+}
+
+function insertBar(li, where) {
+  return `<div class="insert-bar" data-insert="${where}" data-li="${li}">在此插入新行</div>`;
+}
+
+// 编辑页：普通 LRC 编辑整行；增强 LRC 按词块编辑（含空格词、行尾添加单词、插入新行）
+function renderEditList() {
+  const box = $("editList");
+  if (state.editInsert && state.editInsert.li >= state.lines.length) state.editInsert = null;
+  if (!state.lines.length) {
+    box.innerHTML = '<div class="empty">还没有歌词。<br>请先在「打轴」页导入歌词或新建文件，再回来编辑内容。</div>';
+    return;
+  }
+  let html = '<div class="edit-tip">当前：' +
+    (state.mode === "line" ? "普通 LRC · 编辑每一行" : "增强 LRC · 编辑每一个字/词") +
+    '（时间戳请在「打轴」页调整；空格词不参与打轴，仅导出时保留）</div>';
+  for (let li = 0; li < state.lines.length; li++) {
+    const line = state.lines[li];
+    const ins = state.editInsert && state.editInsert.li === li;
+    if (ins) html += insertBar(li, "above");
+    html += `<div class="edit-line${ins ? " active" : ""}" data-li="${li}">`;
+    html += `<span class="edit-num">${li + 1}</span><div class="edit-body">`;
+    if (state.mode === "line") {
+      html += `<input type="text" class="edit-input" data-li="${li}" data-ui="-1" value="${esc(line.text)}">`;
+    } else {
+      for (let ui = 0; ui < line.units.length; ui++) {
+        const u = line.units[ui];
+        if (isSpaceUnit(u)) {
+          html += `<span class="space-chip" data-li="${li}" data-ui="${ui}" title="空格词：仅在导出时保留，不参与打轴 · 右键可删除">空格*${u.text.length}</span>`;
+          continue;
+        }
+        const txt = u.text.trim();
+        html += `<input type="text" class="word-chip${u.blank && !txt ? " blank" : ""}" data-li="${li}" data-ui="${ui}" size="${displayWidth(txt)}" value="${esc(txt)}">`;
+      }
+      html += `<span class="add-word"><input type="text" class="add-word-input" data-li="${li}" placeholder="输入单词/空格" title="输入后按回车添加到本行末尾；空格会单独成为一个空格词"></span>`;
+    }
+    html += `</div>`;
+    html += `<button class="line-add${ins ? " on" : ""}" data-line-add="${li}" title="在上一行/下一行插入新行">＋</button>`;
+    html += `</div>`;
+    if (ins) html += insertBar(li, "below");
+  }
+  box.innerHTML = html;
+}
+
+// 顶部预览面板：
+//   普通 LRC：显示当前行上下数行（窗口），当前行高亮
+//   增强 LRC：单行大字，当前词高亮
+function renderPreview() {
+  const pv = $("lyricPreview");
+  const meta = (li) => {
+    const l = state.lines[li];
+    const s = effectiveLineStart(l);
+    const e = effectiveLineEnd(l);
+    return "第 " + (li + 1) + " 行 · " + (s != null ? fmt(s) : "未标开始") + (e != null ? " → " + fmt(e) : "");
+  };
+  if (!state.lines.length || !state.cursor) {
+    pv.innerHTML = '<div class="pre-meta"></div><div class="pre-empty">选择一行歌词后在此预览</div><div class="pre-bar"></div>';
+    return;
+  }
+  const tms = audioEl.duration ? audioEl.currentTime * 1000 : -1;
+  const playing = !audioEl.paused;
+  // 当前播放中的行（用于高亮）
+  let playLi = -1;
+  if (playing && state.mode === "line") {
+    for (let i = 0; i < state.lines.length; i++) {
+      const s = effectiveLineStart(state.lines[i]);
+      const e = effectiveLineEnd(state.lines[i]);
+      if (s != null && tms >= s && (e == null || tms < e)) { playLi = i; break; }
+    }
+  }
+  const curLi = state.cursor.li;
+  let body;
+  if (state.mode === "line") {
+    // 普通 LRC：以当前行为中心的 5 行窗口（首尾贴边自然截断）
+    const N = 5;
+    let from = Math.max(0, curLi - 2);
+    let to = Math.min(state.lines.length - 1, from + N - 1);
+    from = Math.max(0, to - N + 1);
+    const rows = [];
+    if (from > 0) rows.push('<div class="pre-dots">⋮</div>');
+    for (let i = from; i <= to; i++) {
+      const l = state.lines[i];
+      const cls = (playLi === i) ? " pre-row play" : (i === curLi ? " pre-row cur" : " pre-row");
+      rows.push('<div class="' + cls.trim() + '">' + esc(l.text) + '</div>');
+    }
+    if (to < state.lines.length - 1) rows.push('<div class="pre-dots">⋮</div>');
+    body = rows.join("");
+  } else {
+    // 增强 LRC：单行大字，逐字高亮（播放中的词 + 光标词）
+    const line = state.lines[curLi];
+    let html = '<div class="pre-line">';
+    for (let ui = 0; ui < line.units.length; ui++) {
+      const u = line.units[ui];
+      if (isSpaceUnit(u)) { html += '<span class="pre-unit">&nbsp;</span>'.repeat(u.text.length); continue; }
+      const on = (playing && u.start != null && u.end != null && tms >= u.start && tms < u.end) ||
+                 (state.cursor.ui === ui);
+      html += `<span class="pre-unit${on ? " on" : ""}">${esc(u.text)}</span>`;
+    }
+    html += '</div>';
+    body = html;
+  }
+  // 底部进度条（仅播放当前行区间时推进）
+  const barW = (playing && playLi >= 0) ? (() => {
+    const s = effectiveLineStart(state.lines[playLi]);
+    const e = effectiveLineEnd(state.lines[playLi]) != null ? effectiveLineEnd(state.lines[playLi]) : s + 1;
+    const total = e - s;
+    return total > 0 ? Math.min(1, (tms - s) / total) * 100 : 0;
+  })() : 0;
+  pv.innerHTML = '<div class="pre-meta">' + meta(curLi) + '</div>' + body + '<div class="pre-bar"></div>';
+  const bar = pv.querySelector(".pre-bar");
+  if (bar) bar.style.width = barW + "%";
+}
+
+function renderModeUi() {
+  // 模式标签 + 按模式显示/隐藏组件
+  $("modeLabel").textContent = state.mode === "line" ? "普通 LRC（按行）" : "增强 LRC（逐字）";
+  $("wordNavRow").style.display = state.mode === "word" ? "" : "none";
+  $("btnResplit").disabled = state.mode !== "word" || !state.lines.length;
+  $("btnExport").textContent = state.mode === "line" ? "导出 LRC" : "导出增强 LRC (LRCX)";
+  const hint = $("hintText");
+  hint.innerHTML = state.mode === "line"
+    ? '快捷键：<span class="kbd">空格</span> 播放/暂停 · <span class="kbd">F</span> 记当前行开始并跳下一行 · <span class="kbd">↑/↓</span> 选择上/下一行 · <span class="kbd">K/L</span> -5s/+5s · 点击任意行可选中'
+    : '快捷键：<span class="kbd">空格</span> 播放/暂停 · <span class="kbd">F</span> 记字开始 · <span class="kbd">G</span>/<span class="kbd">Y</span> 记字结束并跳到下一词（同记其开始） · <span class="kbd">H</span> 记字结束并跳到下一词 · <span class="kbd">J</span> 记字开始=上词结束 · <span class="kbd">←/→</span> 选择上/下一词 · <span class="kbd">↑/↓</span> 选择上/下一句 · <span class="kbd">K/L</span> -5s/+5s';
+}
+
+function renderStatus() {
+  const audioOk = audioEl.src ? "音频已加载：" + state.audioName : "未加载音频";
+  const lyricOk = state.lines.length ? state.lyricName || "纯文本歌词 " + state.lines.length + " 行" : "未加载歌词";
+  $("statusText").textContent = lyricOk + " · " + audioOk;
+}
+
+function renderStats() {
+  const s = stats();
+  const lineDone = state.mode === "line";
+  $("stats").innerHTML =
+    "歌词：<b>" + s.totalLines + "</b> 行 · 已标行开始 <span class='ok'>" + s.timedLines + "</span> / " + s.totalLines +
+    (lineDone ? "" : "<br>字：已标 <span class='ok'>" + s.timedUnits + "</span> / <span class='warn'>" + s.totalUnits + "</span>");
+}
+
+function renderCursorButtons() {
+  const c = state.cursor;
+  const has = !!c && !!currentUnit();
+  $("btnPrevWord").disabled = !has;
+  $("btnNextWord").disabled = !has;
+}
+
+function renderLyrics() {
+  const box = $("lyricList");
+  if (!state.lines.length) {
+    box.innerHTML = state.mode === "line"
+      ? '<div class="empty">点击「选择音频」加载歌曲，再通过「歌词文件」或「从纯文本创建歌词」导入歌词。<br>按 <span class="kbd">F</span> 标记当前行开始时间并跳下一行，点击任意行可选中。</div>'
+      : '<div class="empty">点击「选择音频」加载歌曲，可通过「歌词文件」导入普通 LRC 或「从纯文本创建歌词」自动分词，按 <span class="kbd">F</span>/<span class="kbd">G</span>/<span class="kbd">Y</span>/<span class="kbd">H</span> 逐字打轴。</div>';
+    return;
+  }
+  let html = "";
+  for (let li = 0; li < state.lines.length; li++) {
+    const line = state.lines[li];
+    const isCur = state.cursor && state.cursor.li === li;
+    const lineTimed = line.lineStart != null;
+    const lineStartText = lineTimed ? fmt(line.lineStart) : "未标";
+    const lineEndText = line.lineEnd != null ? fmt(line.lineEnd) : "";
+    html += `<div class="lyric-line ${isCur ? "current" : ""}" data-li="${li}">`;
+    html += `<div class="line-top">
+      <span class="line-idx">${li + 1}</span>
+      <span class="line-num ${lineTimed ? "timed" : ""}">[${lineStartText}${lineEndText ? " → " + lineEndText : ""}]</span>
+      <span class="line-actions">
+        <button class="btn small" data-act="playline" data-li="${li}" title="从该行时间开始播放">▶</button>
+        <button class="btn small" data-act="cleartimes" data-li="${li}" title="清除该行所有时间">清</button>
+      </span>
+    </div>`;
+    html += `<div class="line-text${state.mode === "word" ? " wordmode" : ""}">`;
+    if (state.mode === "line") {
+      // 普通 LRC：整行作为一个可点击单元，不显示逐字
+      const cur = isCur ? " cur" : "";
+      const timed = lineTimed ? " timed" : " untimed";
+      html += `<span class="unit${timed}${cur}" data-li="${li}" data-ui="0" title="点击选中此行，按 F 标记开始时间">${esc(line.text)}<span class="t">${lineTimed ? fmt(line.lineStart) : ""}</span></span>`;
+    } else {
+      for (let ui = 0; ui < line.units.length; ui++) {
+        const u = line.units[ui];
+        // 空格词不参与打轴，打轴区不显示
+        if (isSpaceUnit(u)) continue;
+        const timed = u.start != null && u.end != null;
+        const cur = isCur && state.cursor.ui === ui;
+        const t1 = u.start != null ? fmt(u.start) : "--:--.--";
+        const t2 = u.end != null ? fmt(u.end) : "--:--.--";
+        html += `<span class="unit ${timed ? "timed" : "untimed"}${cur ? " cur" : ""}" data-li="${li}" data-ui="${ui}" title="点击选中此词"><span class="t">${t1} ${t2}</span><span class="w">${esc(u.text)}</span></span>`;
+      }
+    }
+    html += `</div>`;
+    html += `</div>`;
+  }
+  box.innerHTML = html;
+  // 词太多而超宽的行：左对齐并允许行内横向滚动，避免行首被居中裁掉
+  box.querySelectorAll(".line-text.wordmode").forEach(el => {
+    el.classList.toggle("long", el.scrollWidth > el.clientWidth + 2);
+  });
+  const curEl2 = box.querySelector(".lyric-line.current");
+  if (curEl2) {
+    requestAnimationFrame(() => {
+      const curWord = curEl2.querySelector(".unit.cur");
+      const lt = curEl2.querySelector(".line-text");
+      let tooLong = curEl2.offsetHeight > box.clientHeight;
+      if (curWord && lt) {
+        const lr = lt.getBoundingClientRect(), wr = curWord.getBoundingClientRect();
+        tooLong = tooLong || wr.left < lr.left - 1 || wr.right > lr.right + 1;
+      }
+      if (curWord && tooLong) {
+        // 单行歌词太长：自动聚焦正在标记的词（行内横向滚动 + 行整体垂直居中）
+        curWord.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
+      } else {
+        // 当前行垂直居中（首尾贴边）
+        curEl2.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    });
+  }
+}
+
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/* ============ 导出 ============ */
+function effectiveLineStart(line) {
+  // 行开始时间：优先 lineStart，其次第一个可打轴词的 start（空格词跳过）
+  if (line.lineStart != null) return line.lineStart;
+  const i = firstSoundIndex(line);
+  if (i >= 0 && line.units[i].start != null) return line.units[i].start;
+  return null;
+}
+function effectiveLineEnd(line) {
+  if (line.lineEnd != null) return line.lineEnd;
+  const i = lastSoundIndex(line);
+  if (i >= 0 && line.units[i].end != null) return line.units[i].end;
+  return null;
+}
+
+function buildLrc() {
+  const out = [];
+  out.push("[ti:" + ($("songTitle").value.trim() || state.audioName || "未命名") + "]");
+  out.push("[ar:]");
+  out.push("[al:]");
+  out.push("[by:]");
+  out.push("[offset:" + (state.offset ? Math.round(state.offset) : 0) + "]");
+  const timedLines = state.lines.filter(l => effectiveLineStart(l) != null);
+  if (!timedLines.length) { toast("还没有任何带时间戳的行", "err"); return null; }
+  for (const line of timedLines) {
+    const t = effectiveLineStart(line);
+    out.push("[" + fmt(t) + "]" + line.text);
+  }
+  return out.join("\n") + "\n";
+}
+
+// 导出的词文本严格按编辑页内容：只把该词后面紧邻的空格词并入这个词；
+// 没有空格词就不导出空格（不再按中英文自动补空格）
+function wordOutText(units, ui) {
+  let t = units[ui].text;
+  let k = ui + 1;
+  while (k < units.length && isSpaceUnit(units[k])) t += units[k].text, k++;
+  return t;
+}
+
+function buildEnhancedXml() {
+  const title = $("songTitle").value.trim() || state.audioName || "未命名";
+  const wl = [];
+  let missingWordTime = false;
+  for (let li = 0; li < state.lines.length; li++) {
+    const line = state.lines[li];
+    const lineStart = effectiveLineStart(line);
+    const lineEnd = effectiveLineEnd(line);
+    if (lineStart == null) continue;
+    const ws = line.units.filter(u => u.start != null);
+    wl.push("  <line index=\"" + li + "\" start=\"" + lineStart + "\" end=\"" + (lineEnd != null ? lineEnd : "") + "\">");
+    if (ws.length) {
+      line.units.forEach((u, ui) => {
+        if (u.start == null) return;
+        wl.push("    <w start=\"" + u.start + "\" end=\"" + (u.end != null ? u.end : "") + "\">" +
+          escXml(wordOutText(line.units, ui)) + "</w>");
+      });
+    } else {
+      // 只有行开始时间、没有字级时间（普通 LRC 模式）：整行作为一个 w
+      missingWordTime = true;
+      wl.push("    <w start=\"" + lineStart + "\" end=\"" + (lineEnd != null ? lineEnd : "") + "\">" + escXml(line.text) + "</w>");
+    }
+    wl.push("  </line>");
+  }
+  const xml =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    "<lyric version=\"1.0\" type=\"word\">\n" +
+    "  <meta>\n" +
+    "    <title>" + escXml(title) + "</title>\n" +
+    "    <offset>" + (state.offset ? Math.round(state.offset) : 0) + "</offset>\n" +
+    "  </meta>\n" +
+    wl.join("\n") + "\n" +
+    "</lyric>\n";
+  return xml;
+}
+
+function escXml(s) {
+  return esc(s).replace(/'/g, "&apos;");
+}
+
+// 导出文件名基础名：去除原文件扩展名（.mp3/.m4a/.lrc 等）
+function exportBaseName() {
+  const raw = $("songTitle").value.trim() || state.audioName || state.lyricName || "歌词";
+  const base = raw.replace(/\.[^.]+$/, "");
+  return base.replace(/[\\/:*?"<>|]/g, "_");
+}
+
+function showExportDialog(kind) {
+  const overlay = $("dlgExport");
+  let content = "";
+  let fname = "";
+  const base = exportBaseName();
+  if (kind === "lrc") {
+    content = buildLrc();
+    if (content == null) return;
+    fname = base + ".lrc";
+    $("dlgExportTitle").textContent = "导出普通 LRC（预览）";
+  } else {
+    content = buildEnhancedXml();
+    fname = base + ".lrcx";
+    $("dlgExportTitle").textContent = "导出增强 LRC（逐字 .lrcx）";
+    // 若存在仅行级时间、无逐字时间的行，在标题提示（不写入文件内容，保证 XML 有效）
+    const missing = state.lines.filter(l => effectiveLineStart(l) != null && !l.units.some(u => u.start != null)).length;
+    if (missing > 0) {
+      $("dlgExportTitle").textContent = "导出增强 LRC（逐字 .lrcx）· 注意：" + missing + " 行只有行级时间";
+    }
+  }
+  $("exportPreview").textContent = content;
+  overlay.dataset.kind = kind;
+  overlay.dataset.fname = fname;
+  overlay.classList.add("show");
+}
+
+function saveExport() {
+  const overlay = $("dlgExport");
+  const kind = overlay.dataset.kind;
+  const content = $("exportPreview").textContent;
+  const fname = overlay.dataset.fname;
+  const blob = new Blob([content], { type: kind === "lrc" ? "text/plain;charset=utf-8" : "application/xml;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);
+  toast("已导出：" + fname + "（浏览器下载目录）", "ok");
+  overlay.classList.remove("show");
+}
+
+/* ============ 事件 ============ */
+$("btnAudio").onclick = () => $("audioInput").click();
+$("audioInput").onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  audioEl.src = URL.createObjectURL(f);
+  state.audioName = f.name;
+  $("audioInfo").textContent = "音频：" + f.name;
+  if (!$("songTitle").value.trim()) {
+    // 尝试用音频文件名作为歌名
+  }
+  audioEl.load();
+  renderStatus();
+  toast("音频已加载：" + f.name, "ok");
+};
+$("btnLyricFile").onclick = () => $("lyricInput").click();
+$("lyricInput").onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $("lyricInfo").textContent = "歌词：" + f.name;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    const buf = ev.target.result;
+    let text = decodeLrcBytes(buf);
+    // .lrcx（增强 LRC 逐字 XML）走逐字导入，其余按普通 LRC 解析
+    if (/\.lrcx$/i.test(f.name) || /<\s*lyric[\s>]/.test(text)) loadLrcxContent(text, f.name);
+    else loadLrcContent(text, f.name);
+  };
+  reader.readAsArrayBuffer(f);
+};
+
+function decodeLrcBytes(buf) {
+  // 尝试 UTF-8 / UTF-16LE / GBK
+  try {
+    const utf8 = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    if (!utf8.includes("\uFFFD")) return utf8;
+  } catch (e) {}
+  try {
+    return new TextDecoder("utf-16le").decode(buf);
+  } catch (e) {}
+  try {
+    return new TextDecoder("gb18030").decode(buf);
+  } catch (e) {}
+  return new TextDecoder("utf-8").decode(buf);
+}
+
+$("btnCreateText").onclick = () => $("dlgText").classList.add("show");
+$("btnTextOk").onclick = () => {
+  const text = $("dlgTextArea").value;
+  if (!text.trim()) { toast("请输入歌词文本", "err"); return; }
+  loadTextLyrics(text);
+  $("dlgText").classList.remove("show");
+};
+$("btnTextCancel").onclick = () => $("dlgText").classList.remove("show");
+
+$("btnResplit").onclick = () => {
+  if (!state.lines.length) return;
+  pushUndo();
+  for (const l of state.lines) l.units = tokenizeLine(l.text);
+  state.cursor = firstUntimedUnit();
+  renderAll();
+  toast("已重新分词（保留行文本）");
+};
+
+$("btnPlay").onclick = togglePlay;
+$("btnPlay2").onclick = togglePlay;
+$("btnK").onclick = () => jump(-5);
+$("btnL").onclick = () => jump(5);
+$("btnPrevWord").onclick = () => {
+  if (!state.cursor) return;
+  const p = prevWordPos(state.cursor.li, state.cursor.ui);
+  if (p) state.cursor = p;
+  renderAll();
+};
+$("btnNextWord").onclick = () => {
+  if (!state.cursor) { state.cursor = nearestSoundCursor(0, 0); renderAll(); return; }
+  const n = nextWordPos(state.cursor.li, state.cursor.ui);
+  if (n) state.cursor = n;
+  renderAll();
+};
+
+// 新建文件（悬浮菜单）
+$("btnNewFile").onclick = e => {
+  e.stopPropagation();
+  $("ddNew").classList.toggle("open");
+};
+document.querySelectorAll("#ddNewMenu [data-new]").forEach(btn => {
+  btn.onclick = e => {
+    const m = e.currentTarget.dataset.new;
+    $("ddNew").classList.remove("open");
+    newFile(m);
+  };
+});
+document.addEventListener("click", e => {
+  if (!e.target.closest("#ddNew")) $("ddNew").classList.remove("open");
+});
+function newFile(mode) {
+  if (state.lines.length && !confirm("已有歌词内容，新建将清空当前内容。确定继续？")) return;
+  state.mode = mode;
+  state.lines = [];
+  state.cursor = null;
+  state.offset = 0;
+  state.undoStack = [];
+  state.editInsert = null;
+  state.lyricName = "";
+  renderAll();
+  toast(mode === "line" ? "已新建普通 LRC 文件（按行打轴，点击行可选中）" : "已新建增强 LRC 文件（自动分词，逐字打轴）", "ok");
+}
+
+// 视图切换（打轴 / 编辑歌词）
+document.querySelectorAll("#viewSwitch .vs-opt").forEach(btn => {
+  btn.onclick = () => {
+    if (state.view === btn.dataset.view) return;
+    state.view = btn.dataset.view;
+    renderAll();
+  };
+});
+
+// 编辑页：指针进入某行时标记 .hover（与 CSS :hover 双保险，行尾"添加单词"输入框才会出现）
+$("editList").addEventListener("pointerover", e => {
+  const row = e.target.closest(".edit-line");
+  if (!row) return;
+  $("editList").querySelectorAll(".edit-line.hover").forEach(r => { if (r !== row) r.classList.remove("hover"); });
+  row.classList.add("hover");
+});
+$("editList").addEventListener("pointerleave", () => {
+  $("editList").querySelectorAll(".edit-line.hover").forEach(r => r.classList.remove("hover"));
+});
+
+// 编辑页：输入即写回数据（行模式改整行文本，词模式改单个字/词）
+$("editList").addEventListener("input", e => {
+  const inp = e.target.closest(".edit-input, .word-chip");
+  if (!inp) return;
+  const li = +inp.dataset.li, ui = +inp.dataset.ui;
+  const line = state.lines[li];
+  if (!line) return;
+  if (ui < 0) {
+    line.text = inp.value;
+    // 行模式：文本变化后重新分词（仅在没有任何字级时间时，避免丢时间）
+    if (state.mode === "line" && line.units.every(u => u.start == null)) line.units = tokenizeLine(line.text);
+  } else {
+    const u = line.units[ui];
+    if (!u) return;
+    u.text = inp.value;
+    line.text = joinUnitText(line.units);
+  }
+});
+// 行尾"添加单词"：分词后追加到该行末尾（回车或失焦时提交）
+function appendWordsFromInput(inp, refocus) {
+  const li = +inp.dataset.li;
+  const line = state.lines[li];
+  const val = inp.value;
+  // 允许输入纯空格：回车后成为独立的"空格*N"词
+  if (!line || val === "") return;
+  const toks = tokenizeFragment(val);
+  if (!toks.length) return;
+  inp.value = "";
+  line.units.push(...toks);
+  line.text = joinUnitText(line.units);
+  renderEditList();
+  if (refocus) {
+    const again = document.querySelector(`#editList .edit-line[data-li="${li}"] .add-word-input`);
+    if (again) again.focus();
+  }
+}
+
+// 词块输入完成（回车/失焦）：内容只有空格时转成"空格词"（显示 空格*N，不参与打轴、导出时保留）
+function settleWordUnit(inp) {
+  const li = +inp.dataset.li, ui = +inp.dataset.ui;
+  const line = state.lines[li];
+  const u = line && line.units[ui];
+  if (!u || isSpaceUnit(u) || !u.text || !/^\s*$/.test(u.text)) return;
+  u.blank = false;
+  u.start = null;
+  u.end = null;
+  line.text = joinUnitText(line.units);
+  if (state.cursor && state.cursor.li === li && state.cursor.ui === ui) {
+    state.cursor = nearestSoundCursor(li, ui) || { li, ui: Math.min(ui, line.units.length - 1) };
+  }
+}
+
+// 失去焦点/回车后同步打轴页显示
+$("editList").addEventListener("change", e => {
+  const chip = e.target.closest(".word-chip");
+  if (chip) { settleWordUnit(chip); renderAll(); }
+  else if (e.target.closest(".edit-input")) renderAll();
+  else if (e.target.closest(".add-word-input")) appendWordsFromInput(e.target.closest(".add-word-input"), false);
+});
+
+// 行尾"添加单词"输入框：回车提交，Esc 清空
+$("editList").addEventListener("keydown", e => {
+  const inp = e.target.closest(".add-word-input");
+  if (!inp) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    appendWordsFromInput(inp, true);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    inp.value = "";
+    inp.blur();
+  }
+});
+
+// 右侧 ＋：在当前行上/下方插入新行；再次点击同一 ＋ 或点击空白取消
+$("editList").addEventListener("click", e => {
+  const addBtn = e.target.closest("[data-line-add]");
+  if (addBtn) {
+    const li = +addBtn.dataset.lineAdd;
+    state.editInsert = (state.editInsert && state.editInsert.li === li) ? null : { li };
+    renderEditList();
+    return;
+  }
+  const bar = e.target.closest(".insert-bar");
+  if (bar) {
+    const li = +bar.dataset.li;
+    const at = bar.dataset.insert === "above" ? li : li + 1;
+    state.lines.splice(at, 0, { text: "", units: [], lineStart: null, lineEnd: null });
+    state.editInsert = null;
+    renderAll();
+    // 插入后直接聚焦新行，可马上输入内容
+    focusEditRow(at);
+    toast("已在第 " + (at + 1) + " 行插入新歌词行", "ok");
+  }
+});
+// 点击插入提示以外的空白处，取消"插入新行"状态
+document.addEventListener("click", e => {
+  if (!state.editInsert) return;
+  if (e.target.closest("[data-line-add]") || e.target.closest(".insert-bar")) return;
+  state.editInsert = null;
+  if (state.view === "edit") renderEditList();
+});
+
+// 编辑页：插入新行后聚焦该行（词模式聚焦行尾"添加单词"输入框）
+function focusEditRow(li) {
+  if (state.view !== "edit") return;
+  const row = document.querySelector(`#editList .edit-line[data-li="${li}"]`);
+  if (!row) return;
+  const target = row.querySelector(state.mode === "word" ? ".add-word-input" : ".edit-input");
+  if (target) {
+    target.focus();
+    row.scrollIntoView({ block: "center" });
+  }
+}
+
+/* ============ 右键菜单：单词 / 歌词行 ============ */
+const ctxMenu = $("ctxMenu");
+let ctxTarget = null;
+
+function closeCtxMenu() {
+  ctxMenu.classList.remove("show");
+  ctxTarget = null;
+}
+
+function openCtxMenu(x, y, type, li, ui) {
+  ctxTarget = { type, li, ui };
+  let items;
+  if (type === "space") {
+    // 空格词只提供删除
+    items = [{ act: "word-del", label: "删除空格词", danger: true }];
+  } else if (type === "word") {
+    const line = state.lines[li];
+    const next = line ? nextWordPos(li, ui) : null;
+    items = [
+      { act: "word-insert-before", label: "单词前插入新单词" },
+      { act: "word-insert-after", label: "单词后插入新单词" },
+      { act: "word-del", label: "删除单词", danger: true },
+      { act: "word-merge", label: "合并单词", disabled: !next || next.li !== li },
+      { act: "word-copy", label: "复制单词" },
+    ];
+  } else {
+    items = [
+      { act: "line-before", label: "行前插入新行" },
+      { act: "line-after", label: "行后插入新行" },
+      { act: "line-copy", label: "复制行" },
+      { act: "line-del", label: "删除行", danger: true },
+      { act: "line-merge", label: "合并歌词行", disabled: li >= state.lines.length - 1 },
+    ];
+  }
+  ctxMenu.innerHTML = items.map(it =>
+    `<button class="ctx-item${it.danger ? " danger" : ""}" data-ctx-act="${it.act}"${it.disabled ? " disabled" : ""}>${it.label}</button>`
+  ).join("");
+  ctxMenu.style.left = x + "px";
+  ctxMenu.style.top = y + "px";
+  ctxMenu.classList.add("show");
+  // 贴边时向内收，避免超出窗口
+  const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
+  ctxMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 6)) + "px";
+  ctxMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 6)) + "px";
+}
+
+// 在某词前/后插入一个新空词，并切到编辑页聚焦该词块，可直接输入内容
+function insertWordAt(li, ui, where) {
+  const line = state.lines[li];
+  if (!line || !line.units[ui]) return;
+  pushUndo();
+  const at = where === "before" ? ui : ui + 1;
+  line.units.splice(at, 0, { text: "", blank: true, start: null, end: null });
+  line.text = joinUnitText(line.units);
+  // 光标随插入位置后移，避免指向被挤开的词
+  if (state.cursor && state.cursor.li === li && state.cursor.ui >= at) {
+    state.cursor = { li, ui: state.cursor.ui + 1 };
+  }
+  renderAll();
+  focusEditWord(li, at);
+  toast("已在单词" + (where === "before" ? "前" : "后") + "插入新单词，输入内容后自动生效", "ok");
+}
+
+// 编辑页：聚焦指定词块并选中内容，便于直接覆盖输入
+function focusEditWord(li, ui) {
+  const el = document.querySelector(`#editList .word-chip[data-li="${li}"][data-ui="${ui}"]`);
+  if (!el) return;
+  el.focus();
+  el.select();
+  const row = el.closest(".edit-line");
+  if (row) row.scrollIntoView({ block: "center" });
+}
+
+// 删除单词：从行内移除，光标与行文本同步
+function deleteWordAt(li, ui) {
+  const line = state.lines[li];
+  const u = line && line.units[ui];
+  if (!u) return;
+  pushUndo();
+  line.units.splice(ui, 1);
+  line.text = joinUnitText(line.units);
+  if (state.cursor && state.cursor.li === li) {
+    if (state.cursor.ui > ui) state.cursor = { li, ui: state.cursor.ui - 1 };
+    else if (state.cursor.ui === ui) {
+      state.cursor = nearestSoundCursor(li, ui) ||
+        { li, ui: Math.max(0, Math.min(ui, line.units.length - 1)) };
+    }
+  }
+  renderAll();
+  toast(isSpaceUnit(u) ? "已删除空格词（空格*" + u.text.length + "）" : "已删除单词[" + u.text + "]");
+}
+
+// 合并单词：把当前词与同一行内的下一个词合成一个词（保留首尾时间与中间空格）
+function mergeWordWithNext(li, ui) {
+  const line = state.lines[li];
+  const u = line && line.units[ui];
+  const next = line ? nextWordPos(li, ui) : null;
+  if (!u || !next || next.li !== li) { toast("后面没有可合并的单词", "err"); return; }
+  pushUndo();
+  const nu = line.units[next.ui];
+  let text = "";
+  for (let i = ui; i <= next.ui; i++) text += line.units[i].text;
+  const start = u.start != null ? u.start : nu.start;
+  const end = nu.end != null ? nu.end : u.end;
+  line.units.splice(ui, next.ui - ui + 1, { text, start, end });
+  line.text = joinUnitText(line.units);
+  if (state.cursor && state.cursor.li === li) {
+    if (state.cursor.ui > next.ui) state.cursor = { li, ui: state.cursor.ui - (next.ui - ui) };
+    else if (state.cursor.ui >= ui) state.cursor = { li, ui };
+  }
+  renderAll();
+  toast("已合并单词[" + text + "]");
+}
+
+// 在指定位置插入空行（at 为插入后的行索引）
+function insertLineAt(at) {
+  pushUndo();
+  state.lines.splice(at, 0, { text: "", units: [], lineStart: null, lineEnd: null });
+  state.editInsert = null;
+  if (state.cursor && state.cursor.li >= at) state.cursor = { li: state.cursor.li + 1, ui: state.cursor.ui };
+  else if (!state.cursor) state.cursor = { li: at, ui: 0 };
+  renderAll();
+  focusEditRow(at);
+  toast("已在第 " + (at + 1) + " 行插入新歌词行", "ok");
+}
+
+// 删除歌词行
+function deleteLineAt(li) {
+  if (!state.lines[li]) return;
+  pushUndo();
+  state.lines.splice(li, 1);
+  state.editInsert = null;
+  if (!state.lines.length) {
+    state.cursor = null;
+  } else if (state.cursor) {
+    if (state.cursor.li > li) state.cursor = { li: state.cursor.li - 1, ui: state.cursor.ui };
+    else if (state.cursor.li === li) {
+      const nl = Math.min(li, state.lines.length - 1);
+      state.cursor = nearestSoundCursor(nl, 0) || { li: nl, ui: 0 };
+    }
+  }
+  renderAll();
+  toast("已删除第 " + (li + 1) + " 行");
+}
+
+// 合并歌词行：与下一行合并（行模式重新分词，词模式保留词级时间）
+function mergeLineWithNext(li) {
+  const a = state.lines[li], b = state.lines[li + 1];
+  if (!b) { toast("下面没有可合并的歌词行", "err"); return; }
+  pushUndo();
+  let units;
+  if (a.units.length && b.units.length) {
+    units = a.units.concat([{ text: " ", start: null, end: null }], b.units);
+  } else {
+    units = a.units.concat(b.units);
+  }
+  a.units = state.mode === "line" ? tokenizeLine(joinUnitText(units)) : units;
+  a.text = joinUnitText(a.units) || ((a.text || "") + (b.text || ""));
+  if (a.lineStart == null) a.lineStart = b.lineStart;
+  if (b.lineEnd != null) a.lineEnd = b.lineEnd;
+  state.lines.splice(li + 1, 1);
+  state.editInsert = null;
+  if (state.cursor) {
+    if (state.cursor.li > li + 1) state.cursor = { li: state.cursor.li - 1, ui: state.cursor.ui };
+    else if (state.cursor.li === li + 1) {
+      state.cursor = nearestSoundCursor(li, Math.max(0, state.cursor.ui)) || { li, ui: 0 };
+    }
+  }
+  renderAll();
+  toast("已合并第 " + (li + 1) + "、" + (li + 2) + " 行");
+}
+
+// 复制文本到剪贴板（带降级方案）
+function copyText(text, okMsg) {
+  const done = () => toast(okMsg, "ok");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); done(); } catch (e) { toast("复制失败", "err"); }
+  document.body.removeChild(ta);
+}
+
+// 菜单点击
+ctxMenu.addEventListener("click", e => {
+  const btn = e.target.closest("[data-ctx-act]");
+  if (!btn || btn.disabled) return;
+  e.stopPropagation();
+  const t = ctxTarget;
+  const act = btn.dataset.ctxAct;
+  closeCtxMenu();
+  if (!t) return;
+  const { li, ui } = t;
+  switch (act) {
+    case "word-insert-before": insertWordAt(li, ui, "before"); break;
+    case "word-insert-after": insertWordAt(li, ui, "after"); break;
+    case "word-del": deleteWordAt(li, ui); break;
+    case "word-merge": mergeWordWithNext(li, ui); break;
+    case "word-copy": {
+      const line = state.lines[li];
+      const u = line && line.units[ui];
+      if (u) copyText(u.text, "已复制单词[" + u.text + "]");
+      break;
+    }
+    case "line-before": insertLineAt(li); break;
+    case "line-after": insertLineAt(li + 1); break;
+    case "line-copy": {
+      const l = state.lines[li];
+      if (l) copyText(l.text, "已复制第 " + (li + 1) + " 行");
+      break;
+    }
+    case "line-del": deleteLineAt(li); break;
+    case "line-merge": mergeLineWithNext(li); break;
+  }
+});
+
+// 右键菜单仅在「编辑歌词」页生效，打轴页沿用浏览器原生菜单
+document.addEventListener("contextmenu", e => {
+  // 弹窗与"添加单词"输入框内保留浏览器原生菜单
+  if (e.target.closest("#dlgTextArea, #dlgExport, .add-word-input")) return;
+  if (state.view !== "edit" || !e.target.closest("#editList")) { closeCtxMenu(); return; }
+  if (state.mode === "word") {
+    // 单词块 → 单词菜单；空格词 → 只提供删除
+    const el = e.target.closest("#editList .word-chip, #editList .space-chip");
+    if (el) {
+      const li = +el.dataset.li, ui = +el.dataset.ui;
+      const line = state.lines[li];
+      const u = line && line.units[ui];
+      if (u) {
+        e.preventDefault();
+        openCtxMenu(e.clientX, e.clientY, isSpaceUnit(u) ? "space" : "word", li, ui);
+        return;
+      }
+    }
+  }
+  const rowEl = e.target.closest("#editList .edit-line");
+  if (rowEl) {
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, "line", +rowEl.dataset.li, -1);
+    return;
+  }
+  closeCtxMenu();
+});
+
+// 点击空白、滚动、窗口变化、Esc 时收起菜单
+document.addEventListener("pointerdown", e => {
+  if (!e.target.closest("#ctxMenu")) closeCtxMenu();
+});
+window.addEventListener("scroll", closeCtxMenu, true);
+window.addEventListener("resize", closeCtxMenu);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeCtxMenu();
+}, true);
+
+$("btnExport").onclick = () => showExportDialog(state.mode === "line" ? "lrc" : "lrcx");
+$("btnExportClose").onclick = () => $("dlgExport").classList.remove("show");
+$("btnExportSave").onclick = saveExport;
+$("btnExportCopy").onclick = () => {
+  navigator.clipboard.writeText($("exportPreview").textContent).then(() => toast("已复制到剪贴板", "ok")).catch(() => toast("复制失败", "err"));
+};
+
+// 歌词列表事件委托
+$("lyricList").addEventListener("click", e => {
+  const playBtn = e.target.closest("[data-act=playline]");
+  if (playBtn) {
+    const li = +playBtn.dataset.li;
+    const t = effectiveLineStart(state.lines[li]);
+    if (t == null) { toast("该行还没有开始时间", "err"); return; }
+    audioEl.currentTime = t / 1000;
+    if (audioEl.paused) audioEl.play();
+    return;
+  }
+  const clearBtn = e.target.closest("[data-act=cleartimes]");
+  if (clearBtn) {
+    const li = +clearBtn.dataset.li;
+    pushUndo();
+    const l = state.lines[li];
+    l.lineStart = null; l.lineEnd = null;
+    for (const u of l.units) { u.start = null; u.end = null; }
+    state.cursor = { li, ui: 0 };
+    renderAll();
+    toast("已清除第 " + (li + 1) + " 行时间");
+    return;
+  }
+  // 逐字模式：点击某个字选中
+  const unitEl = e.target.closest(".unit");
+  if (unitEl) {
+    const li = +unitEl.dataset.li, ui = +unitEl.dataset.ui;
+    state.cursor = { li, ui };
+    renderAll();
+    return;
+  }
+  // 点击整行空白区域也可选中该行（行模式点击行、词模式跳到行首）
+  const rowEl = e.target.closest(".lyric-line");
+  if (rowEl && !e.target.closest("button")) {
+    const li = +rowEl.dataset.li;
+    state.cursor = (state.mode === "word" && nearestSoundCursor(li, 0)) || { li, ui: 0 };
+    renderAll();
+    return;
+  }
+});
+
+// 播放时间更新
+let raf = null;
+audioEl.addEventListener("timeupdate", () => {});
+function tick() {
+  const t = audioEl.currentTime * 1000;
+  $("timeDisplay").textContent = fmtFull(Math.round(t)) + " / " + fmtFull(audioEl.duration ? audioEl.duration * 1000 : 0);
+  if (audioEl.duration) {
+    $("scrub").value = audioEl.duration ? (audioEl.currentTime / audioEl.duration) * 100 : 0;
+    $("scrub").style.setProperty("--progress", ((audioEl.currentTime / audioEl.duration) * 100) + "%");
+  }
+  highlightPlaying(t);
+  // 预览面板跟随播放实时刷新（进度条 + 逐字高亮）
+  if (!audioEl.paused) renderPreview();
+  raf = requestAnimationFrame(tick);
+}
+function highlightPlaying(t) {
+  // 高亮当前播放中的字（karaoke 提示）
+  if (state.mode !== "word" || !state.lines.length) return;
+  const box = $("lyricList");
+  // 找到 start<=t<end 的字
+  for (let li = 0; li < state.lines.length; li++) {
+    const line = state.lines[li];
+    let hit = null;
+    for (let ui = 0; ui < line.units.length; ui++) {
+      const u = line.units[ui];
+      if (u.start != null && u.end != null && t >= u.start && t < u.end) { hit = { ui, u }; break; }
+    }
+    const els = box.querySelectorAll(`.lyric-line[data-li="${li}"] .unit`);
+    if (els.length) {
+      for (let i = 0; i < els.length; i++) {
+        // 打轴区不渲染空格词，按 data-ui（真实词索引）匹配高亮
+        els[i].classList.toggle("playing", hit && +els[i].dataset.ui === hit.ui);
+      }
+    }
+  }
+}
+$("scrub").addEventListener("input", e => {
+  if (!audioEl.duration) return;
+  audioEl.currentTime = (+e.target.value / 100) * audioEl.duration;
+});
+audioEl.addEventListener("ended", () => {
+  toast("播放结束");
+  audioEl.pause();
+});
+tick();
+
+/* ============ 键盘 ============ */
+// 方向键移动选择点（cursor）：F/G/H 始终从该选择点开始打轴
+function moveSelection(dir) {
+  if (!state.lines.length) return;
+  if (!state.cursor) state.cursor = nearestSoundCursor(0, 0) || { li: 0, ui: 0 };
+  const { li, ui } = state.cursor;
+  if (state.mode === "line") {
+    if (dir === "up" && li > 0) state.cursor = { li: li - 1, ui: 0 };
+    else if (dir === "down" && li < state.lines.length - 1) state.cursor = { li: li + 1, ui: 0 };
+  } else {
+    // 空格词不可选：左右跳词、上下换句时都会跳过空格词
+    if (dir === "left") {
+      const p = prevWordPos(li, ui);
+      if (p) state.cursor = p;
+    } else if (dir === "right") {
+      const n = nextWordPos(li, ui);
+      if (n) state.cursor = n;
+    } else if (dir === "up" && li > 0) {
+      const c = nearestSoundCursor(li - 1, ui);
+      if (c) state.cursor = c;
+    } else if (dir === "down" && li < state.lines.length - 1) {
+      const c = nearestSoundCursor(li + 1, ui);
+      if (c) state.cursor = c;
+    }
+  }
+  renderAll();
+}
+
+document.addEventListener("keydown", e => {
+  // 仅文本输入类控件内忽略全局快捷键；进度条/复选框等获得焦点后快捷键仍生效
+  const tag = (e.target.tagName || "").toLowerCase();
+  const type = (e.target.type || "").toLowerCase();
+  const textEntry = tag === "textarea" || e.target.isContentEditable ||
+    (tag === "input" && /^(text|number|search|email|password|url|tel)$/.test(type));
+  if (textEntry) {
+    if (e.key === "Escape") {
+      $("dlgText").classList.remove("show");
+      $("dlgExport").classList.remove("show");
+    }
+    return;
+  }
+  // 编辑歌词页不响应打轴快捷键（避免误打轴）
+  if (state.view === "edit") return;
+  const k = e.key.toLowerCase();
+  // 方向键：移动选择点（增强 LRC 支持左右选词；两种模式都支持上下选行）
+  if (e.key.startsWith("Arrow")) {
+    e.preventDefault();
+    const dir = e.key.slice(5).toLowerCase();
+    if (state.mode === "line" && (dir === "left" || dir === "right")) return;
+    moveSelection(dir);
+    return;
+  }
+  switch (k) {
+    case " ": e.preventDefault(); togglePlay(); break;
+    case "k": jump(-5); break;
+    case "l": jump(5); break;
+    case "f": actionStart(); break;
+    case "g": if (state.mode === "word") actionEndNext(); break;
+    // Y 与 G 功能相同：记字结束并跳到下一词（同记其开始）
+    case "y": if (state.mode === "word") actionEndNext(); break;
+    case "h": if (state.mode === "word") actionEndJump(); break;
+    case "j": if (state.mode === "word") actionSnapStart(); break;
+    case "z": if (e.ctrlKey || e.metaKey) { e.preventDefault(); undo(); } break;
+    default: break;
+  }
+});
+
+/* ============ Toast ============ */
+let toastTimer = null;
+function toast(msg, type) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (type ? " " + type : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+}
+
+renderAll();
+</script>
+</body>
+</html>

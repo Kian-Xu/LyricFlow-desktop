@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lyric version="1.0" type="word">
+  <meta>
+    <title>平凡之路（示例）</title>
+    <offset>0</offset>
+  </meta>
+  <line index="0" start="12000" end="17000">
+    <w start="12000" end="12900">徘</w>
+    <w start="12900" end="13800">徊</w>
+    <w start="13800" end="14700">着</w>
+    <w start="14700" end="15600">的</w>
+    <w start="15600" end="17000">在路上的</w>
+  </line>
+  <line index="1" start="20000" end="24500">
+    <w start="20000" end="21000">你</w>
+    <w start="21000" end="22000">要</w>
+    <w start="22000" end="24500">走吗</w>
+  </line>
+  <line index="2" start="26000" end="30000">
+    <w start="26000" end="26500">Via</w>
+    <w start="26500" end="27000">Via</w>
+  </line>
+</lyric>

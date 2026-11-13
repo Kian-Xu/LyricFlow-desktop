@@ -11,7 +11,7 @@ LyricFlow 音律画壁是一款面向 Windows 的桌面音乐播放器，基于 
 - **在线能力（选装）**：兼容 LX Music 的 JS 音源脚本与扩展（搜索、元数据、播放地址解析），解析结果带加密缓存与失效自愈；未配置有效扩展时入口自动隐藏。
 - **系统集成**：SMTC 媒体卡片显示歌词、切歌通知、全局媒体键、音量与会话记忆。
 - **外观**：浅色 / 深色主题、无边框卡片界面、纯色 / 封面染色 / 图片背景三种背景样式，内嵌阿里巴巴普惠体保证真实字重。
-- **绿色发布**：Release 配置下自包含、单文件、压缩，目标 win-x64，无需安装程序。
+- **绿色发布**：Release 配置下自包含、托管程序集单文件 + native DLL 同目录、压缩，目标 win-x64，无需安装程序。
 
 ## 技术栈
 
@@ -22,7 +22,7 @@ LyricFlow 音律画壁是一款面向 Windows 的桌面音乐播放器，基于 
 | 歌词渲染 | SkiaSharp 自绘（[`SkiaLyricsView.cs`](MusicPlayer/Controls/SkiaLyricsView.cs)） |
 | 在线音源 | Jint 执行 JS 脚本，兼容 LX Music 协议 |
 | 扩展 | JSON manifest + JS 入口（搜索 / 元数据） |
-| 打包 | `dotnet publish` 单文件、自包含 |
+| 打包 | `dotnet publish` 托管程序集单文件、自包含，native DLL 同目录 |
 | 字体 | 阿里巴巴普惠体 Regular / Bold / Heavy（内嵌） |
 
 ## 目录结构
@@ -67,7 +67,7 @@ Debug 产物位于 `MusicPlayer\bin\Debug\net8.0-windows10.0.19041.0\MusicPlayer
 
 ## 打包绿色版
 
-打包脚本会清理 `bin`/`obj`、以 Release 配置发布单文件、校验产物布局与版本号，并启动一次冒烟测试：
+打包脚本会清理 `bin`/`obj`、以 Release 配置发布（托管程序集单文件，native DLL 随 exe 放在同目录）、校验产物布局与版本号，并启动一次冒烟测试：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1"
@@ -80,7 +80,8 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 ```
 
 - 脚本会从自身位置向上查找 `MusicPlayer\MusicPlayer.csproj`，项目目录改名或移动后无需修改脚本。
-- 产物位置：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\LyricFlow音律画壁.exe`
+- 产物位置：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\LyricFlow.exe`
+- **publish 目录里的 native DLL（`libSkiaSharp.dll`、`WebView2Loader.dll`、`wpfgfx_cor3.dll` 等）和 `runtimes\` 必须与 exe 一起分发**；不要只拷贝 exe，否则无法启动。直接压缩整个 `publish` 目录即可。
 - 以脚本最后一行 `RESULT=OK` 判定成功；其余失败码见 [`.trae/skills/publish-green/SKILL.md`](.trae/skills/publish-green/SKILL.md)。
 
 > 版本号以 [`MusicPlayer.csproj`](MusicPlayer/MusicPlayer.csproj) 中的 `<Version>` 为准；不传 `-Version` 时使用该默认值。

@@ -19,18 +19,25 @@
     <!-- Unpackaged Win32 app: WinRT APIs (Windows.Media.*) are available via CsWinRT through the Windows TFM. -->
   </PropertyGroup>
 
-  <!-- Release 发布：单文件 + 压缩，不产出 PDB，仅保留中文语言包，目标 win-x64 -->
+  <!-- Release 发布：托管程序集单文件 + 压缩；原生库随 exe 放在同目录，不做临时解压 -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <!-- 发布产物名：决定 exe 文件名与文件属性里显示的名称。Debug 仍用 MusicPlayer，便于日常调试 -->
-    <AssemblyName>LyricFlow音律画壁</AssemblyName>
+    <!-- 发布产物名：决定 exe 文件名与文件属性里显示的名称。Debug 仍用 MusicPlayer，便于日常调试。
+         Release 的 AssemblyName 必须保持 ASCII：.NET 单文件宿主会把应用名用作
+         %TEMP%\.net\<app-name> 解压目录；中文名在部分系统上会导致
+         BundleExtractionIOError (0x800080A0)，软件无法启动。
+         界面/文件属性里的中文产品名由下面的 Product / AssemblyTitle 保持。 -->
+    <AssemblyName>LyricFlow</AssemblyName>
     <Product>LyricFlow音律画壁</Product>
     <AssemblyTitle>LyricFlow音律画壁</AssemblyTitle>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <!-- WPF 依赖原生库（wpfgfx_cor3 等），一并打入单文件，运行时自解压到临时目录 -->
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- WPF / SkiaSharp / WebView2 依赖原生库（wpfgfx_cor3、libSkiaSharp、WebView2Loader 等）。
+         保持 false：原生库不嵌入 exe，而是随 exe 放在 publish 同目录，
+         启动时不再解压到 %TEMP%\.net，避免受限临时目录/杀软导致 0x800080A0。
+         分发时必须把 publish 目录整体打包，不能只拷贝 LyricFlow.exe。 -->
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <!-- 不生成 PDB 调试符号 -->
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>

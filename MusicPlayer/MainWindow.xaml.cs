@@ -2871,12 +2871,12 @@ namespace MusicPlayer
         private void ApplyLyricFontSize()
         {
             double size = _vm.LyricFontSize;
-            // 行高固定为字号 1.2 倍，句间距 ≈ 行高 1.36 倍（与原 32.4 / 44 的比例一致）
+            // 行高固定为字号 1.2 倍，句间距 = 行高 1.20 倍（与 SkiaLyricsView.LineSpacingRatio 一致）
             double lineHeight = Math.Round(size * 1.2, 1);
             Resources["LyricFontSize"] = size;
             Resources["LyricLineHeight"] = lineHeight;
             Resources["LyricMaxHeight"] = Math.Round(lineHeight * 6, 1);
-            Resources["LyricLineMargin"] = new Thickness(0, 0, 0, Math.Round(lineHeight * 1.36));
+            Resources["LyricLineMargin"] = new Thickness(0, 0, 0, Math.Round(lineHeight * 1.20));
             // 译文副行明显小于主歌词（约 40%）；不再限制高度与行数，长译文完整显示。
             double translationSize = Math.Round(size * 0.40, 1);
             Resources["LyricTranslationFontSize"] = translationSize;

@@ -49,7 +49,7 @@ namespace MusicPlayer.Controls
         private const double DuetScale = 0.82;
         private const double HarmonyScale = 0.62;
         private const double TranslationScale = 0.40;
-        private const double LineSpacingRatio = 1.36;   // 句距 = 主行高 * 1.36（与原 LyricLineMargin 44/32.4 一致）
+        private const double LineSpacingRatio = 1.20;   // 句距 = 主行高 * 1.20（原 1.36，收紧约 12%）
         private const double MaxWholeLineHeightRatio = 6; // 整行最多 6 行高后省略
         private const double WheelScrollPixels = 72;     // 滚轮每格浏览的像素
         private const double BrowseResumeSeconds = 3.0;  // 停止操作后恢复自动跟随的等待时间
@@ -174,8 +174,9 @@ namespace MusicPlayer.Controls
             {
                 // Subpixel 默认 false：字形的水平落点会被四舍五入到整像素，
                 // 逐字布局累计的小数宽度（右对齐的译文/对唱行、擦除渐变边缘）会出现整像素跳变。
-                // 注意：Skia 只支持水平方向的亚像素字形定位；垂直方向始终把基线取整，
-                // canvas 平移小数也一样被取整，因此歌词行的垂直滚动只能是整像素步进。
+                // 注意：Subpixel 只作用于水平字形定位；垂直基线仍会被 Skia 取整。
+                // 需要垂直亚像素的歌词文本改走 SKPath（见下方文本路径缓存），
+                // 这里保留 Subpixel=true 给路径不可用时的 DrawText 回退。
                 f = new SKFont(tf, size) { Edging = SKFontEdging.Antialias, Subpixel = true };
                 _fonts[key] = f;
             }
@@ -186,7 +187,8 @@ namespace MusicPlayer.Controls
         // 非活跃行原先每帧 SaveLayer(整幅画布) + 高斯模糊（软件渲染下极贵）。
         // 现在静态行（无逐字擦除/微升进行中）按"行+布局代次+配色代次+内容指纹+量化sigma"
         // 栅格化一次（含模糊），之后每帧仅按浮点坐标 blit（线性采样 → 亚像素平滑滚动），
-        // 行透明度在 blit 时经画笔 alpha 施加。渲染参数与实时绘制逐项一致，无可见栅格化差异。
+        // 行透明度在 blit 时经画笔 alpha 施加。栅格化复用 DrawLine，因此文本同样走
+        // SKPath，实时绘制与缓存内容使用同一套亚像素字形轮廓。
         private sealed class LineImageEntry
         {
             public SKImage Image = null!;
@@ -196,7 +198,10 @@ namespace MusicPlayer.Controls
 
         private readonly Dictionary<long, LineImageEntry> _lineImages = new();
         private readonly SKPaint _textPaint = new() { IsAntialias = true };
-        private readonly SKPaint _blitPaint = new();
+        // 行位图缓存用小数目标矩形 blit，必须开启 IsAntialias（否则 Skia 会按整像素
+        // 落点采样，缓存行仍只能整像素滚动；实测 IsAntialias=false 时 0.125/0.25px
+        // 相位输出完全相同，true 时才有亚像素灰度变化）。
+        private readonly SKPaint _blitPaint = new() { IsAntialias = true };
         private readonly SKPaint _dotPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
         private readonly SKSamplingOptions _blitSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
         private int _layoutGen, _colorGen;
@@ -207,6 +212,129 @@ namespace MusicPlayer.Controls
         // 实时模糊画笔/滤镜按量化档位复用，避免过渡期每帧每行新建
         private readonly Dictionary<int, SKPaint> _liveBlurPaints = new();
         private readonly Dictionary<int, SKImageFilter> _liveBlurFilters = new();
+
+        // ===================== 文本矢量路径缓存（垂直亚像素） =====================
+        // DrawText 的字形缓存只支持水平亚像素定位，基线 Y 会被取整到设备像素，
+        // 因此滚动、间奏整行位移、逐词微升直接 DrawText 时只能整像素跳变。
+        // 把需要浮点定位的文本转成 SKPath 再 DrawPath：路径光栅化在设备空间按
+        // 亚像素计算覆盖率，垂直方向也能连续移动；路径同时可用作行位图缓存的
+        // 栅格化源，保证实时绘制与缓存内容一致。
+        private sealed class TextPathEntry
+        {
+            public SKPath[] Paths = Array.Empty<SKPath>();
+            public bool Failed;   // 路径不可用（如彩色 emoji），回退 DrawText
+            public long LastUse;  // 以 _frameCounter 记 LRU
+        }
+
+        private readonly Dictionary<(SKFont Font, string Text), TextPathEntry> _textPaths = new();
+        private const int MaxTextPathEntries = 2048;
+
+        /// <summary>取一段文本的路径（词/行局部坐标，基线 y=0）。返回 false 时调用方回退 DrawText。</summary>
+        private bool TryGetTextPaths(SKFont font, string text, out SKPath[] paths)
+        {
+            paths = Array.Empty<SKPath>();
+            if (string.IsNullOrEmpty(text)) return false;
+
+            var key = (font, text);
+            if (_textPaths.TryGetValue(key, out var hit))
+            {
+                hit.LastUse = _frameCounter;
+                paths = hit.Paths;
+                return !hit.Failed;
+            }
+
+            var entry = BuildTextPathEntry(font, text);
+            entry.LastUse = _frameCounter;
+            if (_textPaths.Count >= MaxTextPathEntries) EvictTextPaths(Math.Max(1, MaxTextPathEntries / 64));
+            _textPaths[key] = entry;
+            paths = entry.Paths;
+            return !entry.Failed;
+        }
+
+        private TextPathEntry BuildTextPathEntry(SKFont font, string text)
+        {
+            var entry = new TextPathEntry();
+            var built = new List<SKPath>();
+            try
+            {
+                // 复用现有缺字拆分：主字体覆盖的字整段建路径，缺字码点用系统 fallback 字体。
+                var runs = BuildFallbackRuns(font, text);
+                if (runs.Count == 0)
+                {
+                    entry.Failed = true;
+                    return entry;
+                }
+
+                foreach (var r in runs)
+                {
+                    var p = r.Font.GetTextPath(r.Text, new SKPoint(r.X, 0));
+                    if (p == null)
+                    {
+                        entry.Failed = true;
+                        break;
+                    }
+                    // 位图字形（彩色 emoji）会得到空路径。空白 run 允许为空；
+                    // 只要有一个可见 run 没有轮廓，就整词回退 DrawText，避免吞字。
+                    if (p.PointCount == 0 && HasNonWhitespace(r.Text))
+                    {
+                        p.Dispose();
+                        entry.Failed = true;
+                        break;
+                    }
+                    built.Add(p);
+                }
+            }
+            catch
+            {
+                entry.Failed = true;
+            }
+
+            if (entry.Failed)
+            {
+                foreach (var p in built) p.Dispose();
+                return entry;
+            }
+
+            entry.Paths = built.ToArray();
+            return entry;
+        }
+
+        private static bool HasNonWhitespace(string text)
+        {
+            foreach (char c in text) if (!char.IsWhiteSpace(c)) return true;
+            return false;
+        }
+
+        /// <summary>按 LRU 淘汰路径并释放 native 资源。</summary>
+        private void EvictTextPaths(int count)
+        {
+            for (int k = 0; k < count && _textPaths.Count > 0; k++)
+            {
+                (SKFont Font, string Text) oldestKey = default;
+                long oldestUse = long.MaxValue;
+                bool found = false;
+                foreach (var kv in _textPaths)
+                {
+                    if (!found || kv.Value.LastUse < oldestUse)
+                    {
+                        oldestKey = kv.Key;
+                        oldestUse = kv.Value.LastUse;
+                        found = true;
+                    }
+                }
+                if (!found) break;
+                var entry = _textPaths[oldestKey];
+                foreach (var p in entry.Paths) p.Dispose();
+                _textPaths.Remove(oldestKey);
+            }
+        }
+
+        private void ClearTextPathCache()
+        {
+            foreach (var entry in _textPaths.Values)
+                foreach (var p in entry.Paths) p.Dispose();
+            _textPaths.Clear();
+        }
 
         // ===================== 构造 =====================
         public SkiaLyricsView()
@@ -232,6 +360,7 @@ namespace MusicPlayer.Controls
             PreviewMouseWheel += OnMouseWheel;
             MouseEnter += (_, _) => { _hovering = true; _forceRedraw = true; };
             MouseLeave += (_, _) => { _hovering = false; _forceRedraw = true; };
+            Unloaded += (_, _) => ClearTextPathCache();
         }
 
         // ===================== 对外 API =====================
@@ -1288,7 +1417,7 @@ namespace MusicPlayer.Controls
                     float baseline = top + r * layout.MainLineHeight + topPad - fm.Ascent;
                     float w = MeasureTextWithFallback(font, txt);
                     float x = padX + AlignX(w, avail, line.IsDuetSecondary);
-                    DrawTextWithFallback(canvas, font, txt, x, baseline, paint);
+                    DrawTextPath(canvas, font, txt, x, baseline, paint);
                 }
             }
 
@@ -1336,7 +1465,7 @@ namespace MusicPlayer.Controls
                     float baseline = top + layout.TransTop + r * layout.TransLineHeight + topPad - fm.Ascent;
                     float w = MeasureTextWithFallback(font, txt);
                     float x = padX + AlignX(w, avail, line.IsDuetSecondary);
-                    DrawTextWithFallback(canvas, font, txt, x, baseline, paint);
+                    DrawTextPath(canvas, font, txt, x, baseline, paint);
                 }
             }
         }
@@ -1437,6 +1566,34 @@ namespace MusicPlayer.Controls
                 canvas.DrawText(r.Text, x + r.X, baseline, r.Font, paint);
         }
 
+        /// <summary>路径文本绘制：在浮点坐标下填充字形轮廓，垂直方向也能亚像素移动。
+        /// 路径不可用（彩色 emoji 等）时回退 DrawText。</summary>
+        private void DrawTextPath(SKCanvas canvas, SKFont font, string text, float x, float baseline, SKPaint paint)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (!TryGetTextPaths(font, text, out var paths))
+            {
+                DrawTextWithFallback(canvas, font, text, x, baseline, paint);
+                return;
+            }
+
+            canvas.Save();
+            canvas.Translate(x, baseline);
+            foreach (var p in paths) canvas.DrawPath(p, paint);
+            canvas.Restore();
+        }
+
+        /// <summary>在调用方已 Translate 到词原点的局部坐标下绘制路径；失败则回退字形绘制。</summary>
+        private void DrawWordRuns(SKCanvas canvas, SKFont font, string text, SKPaint paint)
+        {
+            if (!TryGetTextPaths(font, text, out var paths))
+            {
+                DrawTextWithFallback(canvas, font, text, 0, 0, paint);
+                return;
+            }
+            foreach (var p in paths) canvas.DrawPath(p, paint);
+        }
+
         private void DrawWord(SKCanvas canvas, SKFont font, string text, float x, float baseline,
             float width, double progress, byte alpha)
         {
@@ -1445,49 +1602,58 @@ namespace MusicPlayer.Controls
             var accent = WithAlpha(_accent, alpha);
             var inactive = WithAlpha(_inactive, alpha);
 
+            // 词内局部坐标：基线 y=0、词首 x=0。整个词在浮点坐标下绘制，
+            // 滚动/微升的小数偏移不会被 Skia 的字形缓存取整。
+            canvas.Save();
+            canvas.Translate(x, baseline);
+
             if (progress <= 0)
             {
                 paint.Shader = null;
                 paint.Color = inactive;
-                DrawTextWithFallback(canvas, font, text, x, baseline, paint);
-                return;
+                DrawWordRuns(canvas, font, text, paint);
             }
-            if (progress >= 1)
+            else if (progress >= 1)
             {
                 paint.Shader = null;
                 paint.Color = accent;
-                DrawTextWithFallback(canvas, font, text, x, baseline, paint);
-                return;
+                DrawWordRuns(canvas, font, text, paint);
+            }
+            else
+            {
+                // 软边擦除：四段线性渐变。软边过宽会让短词（单个 CJK 字/假名）在擦除期间
+                // 大面积呈现"强调色与未唱灰"的淡色混合，擦除结束瞬间跳回纯强调色，肉眼可见；
+                // 收紧软边宽度（上限 14px、占比 0.28），收尾过渡更平滑、跳变更弱。
+                float fade = Math.Clamp(width * 0.28f, 4f, 14f);
+                fade = Math.Min(fade, width / 2f);
+                float wipe = width * (float)progress;
+                fade = Math.Min(fade, 2f * wipe);
+                fade = Math.Min(fade, 2f * (width - wipe));
+                float onEnd = Math.Max(0f, wipe - fade / 2f);
+                float offStart = Math.Min(width, wipe + fade / 2f);
+
+                float p1 = width > 0 ? onEnd / width : 0;
+                float p2 = width > 0 ? offStart / width : 1;
+
+                // 渐变端点用词内坐标 (0..width)，外层 Translate 负责绝对位置；
+                // 视觉结果与原绝对坐标渐变一致。
+                using var shader = SKShader.CreateLinearGradient(
+                    new SKPoint(0, 0), new SKPoint(width, 0),
+                    new[] { accent, accent, inactive, inactive },
+                    new[] { 0f, p1, p2, 1f },
+                    SKShaderTileMode.Clamp);
+                // _textPaint 是字段级共享画笔，上一处（上一行末尾词、或缓存栅格化）绘制会把
+                // paint.Color 留成另一个 alpha 值。SKShader 绘制时画笔颜色仍参与最终合成
+                // （shader 颜色 × paint.Color），若残留颜色 alpha < 255，渐变的 accent/inactive
+                // 会被二次衰减——整词同时变淡、对每行首词尤其明显（它前面隔着一整行，残留
+                // alpha 最低）。这里把画笔颜色复位为满 alpha 白，让 shader 颜色原样通过。
+                paint.Color = SKColors.White;
+                paint.Shader = shader;
+                DrawWordRuns(canvas, font, text, paint);
+                paint.Shader = null;
             }
 
-            // 软边擦除：四段线性渐变。软边过宽会让短词（单个 CJK 字/假名）在擦除期间
-            // 大面积呈现"强调色与未唱灰"的淡色混合，擦除结束瞬间跳回纯强调色，肉眼可见；
-            // 收紧软边宽度（上限 14px、占比 0.28），收尾过渡更平滑、跳变更弱。
-            float fade = Math.Clamp(width * 0.28f, 4f, 14f);
-            fade = Math.Min(fade, width / 2f);
-            float wipe = width * (float)progress;
-            fade = Math.Min(fade, 2f * wipe);
-            fade = Math.Min(fade, 2f * (width - wipe));
-            float onEnd = Math.Max(0f, wipe - fade / 2f);
-            float offStart = Math.Min(width, wipe + fade / 2f);
-
-            float p1 = width > 0 ? onEnd / width : 0;
-            float p2 = width > 0 ? offStart / width : 1;
-
-            using var shader = SKShader.CreateLinearGradient(
-                new SKPoint(x, baseline), new SKPoint(x + width, baseline),
-                new[] { accent, accent, inactive, inactive },
-                new[] { 0f, p1, p2, 1f },
-                SKShaderTileMode.Clamp);
-            // _textPaint 是字段级共享画笔，上一处（上一行末尾词、或缓存栅格化）绘制会把
-            // paint.Color 留成另一个 alpha 值。SKShader 绘制时画笔颜色仍参与最终合成
-            // （shader 颜色 × paint.Color），若残留颜色 alpha < 255，渐变的 accent/inactive
-            // 会被二次衰减——整词同时变淡、对每行首词尤其明显（它前面隔着一整行，残留
-            // alpha 最低）。这里把画笔颜色复位为满 alpha 白，让 shader 颜色原样通过。
-            paint.Color = SKColors.White;
-            paint.Shader = shader;
-            DrawTextWithFallback(canvas, font, text, x, baseline, paint);
-            paint.Shader = null;
+            canvas.Restore();
         }
 
         private void DrawInterludeDots(SKCanvas canvas, float viewW)
@@ -1506,8 +1672,8 @@ namespace MusicPlayer.Controls
 
             int li = interlude.LineIndex;
             // 圆点应落在"前一句文字底边"与"后一句顶边"的中点，即两句之间句距的视觉中央。
-            // 句距现为行高 1.36 倍（BlockHeight = ContentHeight + 句距），用 BlockHeight 会把
-            // 圆点顶到后一句顶边（偏下约半句距）；用 ContentHeight 才是正确的中点。
+            // 句距 = 主行高 × LineSpacingRatio（BlockHeight = ContentHeight + 句距），
+            // 用 BlockHeight 会把圆点顶到后一句顶边（偏下约半句距）；用 ContentHeight 才是正确的中点。
             double aBottom = _lineTops[li] + _layouts[li].ContentHeight - _scrollOffset + (li <= _liftLastIdx ? _liftValue : 0);
             double bTop = _lineTops[li + 1] - _scrollOffset;
             float y = (float)((aBottom + bTop) / 2.0);

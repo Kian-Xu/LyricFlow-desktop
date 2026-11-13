@@ -23,13 +23,49 @@ if (-not $repoRoot) {
 $root = Join-Path $repoRoot 'MusicPlayer'
 $proj = Join-Path $root 'MusicPlayer.csproj'
 $pub  = Join-Path $root 'bin\Release\net8.0-windows10.0.19041.0\win-x64\publish'
-$rtFiles = @('debug.log','diag.log','playlists.json','window_size.log','window_state.txt')
+# Runtime files written next to the exe. playlists.json lives in %LOCALAPPDATA%\LyricFlow
+# and must not be deleted here; debug.log is not produced by the current app.
+$rtFiles = @('diag.log','window_size.log','window_state.txt')
 
-# 1. Stop any instance running from this publish folder (rename-proof).
+# Read AssemblyName values from the project. The last one is the Release product name,
+# the earlier one is the Debug name. Both are needed: the app enforces a single instance
+# via a named mutex, so a leftover Debug/Release process makes the freshly published exe
+# call Shutdown() immediately and the smoke test reports NOT_RUNNING with exit code 0.
+$asmNames = @()
+try {
+    $doc = [xml][System.IO.File]::ReadAllText($proj)
+    $asmNames = @($doc.Project.PropertyGroup | Where-Object { $_.AssemblyName } |
+        ForEach-Object { [string]$_.AssemblyName })
+} catch { }
+$asmName = if ($asmNames.Count -gt 0) { $asmNames[-1] } else { '' }
+$procNames = @($asmNames | Where-Object { $_ } | Select-Object -Unique)
+
+# 1. Stop running Debug/Release instances by their csproj AssemblyName. Also cover
+#    processes running from this project's bin tree: a build made before the Release
+#    AssemblyName was changed to ASCII has the old non-ASCII exe name but still holds
+#    the hardcoded single-instance mutex.
+if ($procNames.Count -gt 0) {
+    Get-Process -Name $procNames -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+$binPrefix = (Join-Path $root 'bin') + '\'
 Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    try { $_.Path -and ($_.Path -like ($pub + '\*')) } catch { $false }
-} | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 500
+    try { $_.Path -and ($_.Path -like ($binPrefix + '*')) } catch { $false }
+} | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+
+$remaining = @()
+if ($procNames.Count -gt 0) {
+    $remaining += @(Get-Process -Name $procNames -ErrorAction SilentlyContinue)
+}
+$remaining += @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -and ($_.Path -like ($binPrefix + '*')) } catch { $false }
+})
+if ($remaining.Count -gt 0) {
+    $names = ($remaining | ForEach-Object { $_.ProcessName } | Select-Object -Unique) -join ','
+    Write-Host ('RESULT=INSTANCE_RUNNING names=' + $names)
+    exit 1
+}
 
 # 2. Remove old build outputs; retry once in case a handle is still held.
 Remove-Item -Recurse -Force (Join-Path $root 'bin') -ErrorAction SilentlyContinue
@@ -62,21 +98,22 @@ $langDirs = @(Get-ChildItem $pub -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^(cs|de|es|fr|it|ja|ko|pl|pt-BR|ru|tr|zh-Hant)$' })
 $fileCount = @(Get-ChildItem $pub -Recurse -File -ErrorAction SilentlyContinue).Count
 
-# Expected product name, from the <AssemblyName> in the Release PropertyGroup.
-# File.ReadAllText decodes UTF-8 correctly under PowerShell 5.1 (Get-Content would not).
-$asmName = ''
-try {
-    $doc = [xml][System.IO.File]::ReadAllText($proj)
-    $grp = @($doc.Project.PropertyGroup | Where-Object { $_.AssemblyName })
-    if ($grp.Count -gt 0) { $asmName = [string]$grp[-1].AssemblyName }
-} catch { }
-
+# Expected product name was read from the csproj before publishing (see $asmName).
 $nameOk = ($exes.Count -eq 1) -and ($asmName -ne '') -and ([System.IO.Path]::GetFileNameWithoutExtension($exes[0].Name) -eq $asmName)
 Write-Host ("STEP=LAYOUT files=" + $fileCount + " exe=" + $exes.Count + " pdb=" + $pdbs.Count + " langDirs=" + $langDirs.Count + " nameOk=" + $nameOk)
 if ($exes.Count -ne 1) { Write-Host 'RESULT=EXE_COUNT_BAD'; exit 1 }
 if (-not $nameOk) { Write-Host 'RESULT=NAME_MISMATCH'; exit 1 }
 if ($pdbs.Count -gt 0) { Write-Host 'RESULT=PDB_PRESENT'; exit 1 }
 if ($langDirs.Count -gt 0) { Write-Host 'RESULT=LANG_PACKS_PRESENT'; exit 1 }
+
+# Native libraries must sit next to the exe because IncludeNativeLibrariesForSelfExtract
+# is false. Catch a publish that accidentally bundles them into the single-file exe.
+$requiredNative = @('libSkiaSharp.dll','WebView2Loader.dll','wpfgfx_cor3.dll')
+$missingNative = @($requiredNative | Where-Object { -not (Test-Path (Join-Path $pub $_)) })
+if ($missingNative.Count -gt 0) {
+    Write-Host ('RESULT=NATIVE_LIBS_MISSING names=' + ($missingNative -join ','))
+    exit 1
+}
 
 # 3c. Report the version embedded in the exe (from -Version, else the csproj default).
 #     This is the same value the UI shows at runtime, since it is read from the assembly.
@@ -92,7 +129,18 @@ if ($Version -ne '' -and -not ($vi.ProductVersion -like ($Version + '*'))) {
 $exe  = $exes[0].FullName
 $proc = Start-Process $exe -PassThru
 Start-Sleep -Seconds 12
-if ($proc.HasExited) { Write-Host ('RESULT=NOT_RUNNING exit=' + $proc.ExitCode); exit 1 }
+if ($proc.HasExited) {
+    $exitCode = $proc.ExitCode
+    # 0x800080A0 = BundleExtractionIOError: the .NET single-file host could not extract
+    # native libraries to %TEMP%\.net. This happens before managed code, so no diag.log.
+    if ($exitCode -eq -2147450720) {
+        Write-Host ('RESULT=BUNDLE_EXTRACTION_FAILED exit=' + $exitCode)
+        Write-Host 'HINT=Check %TEMP% write access/free space/AV, clear %TEMP%\.net, set DOTNET_BUNDLE_EXTRACT_BASE_DIR, or publish with -p:PublishSingleFile=false.'
+    } else {
+        Write-Host ('RESULT=NOT_RUNNING exit=' + $exitCode)
+    }
+    exit 1
+}
 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 if (-not $proc.HasExited) { Write-Host 'RESULT=STILL_RUNNING'; exit 1 }

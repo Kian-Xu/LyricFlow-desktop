@@ -761,6 +761,13 @@ namespace MusicPlayer
 
         // ---- Navigation sidebar ----
 
+        // 页面过渡的代次令牌：每次显示页面（带动画或不带动画）都递增。
+        // 旧的 Storyboard.Completed 回调发现代次过期后直接返回，不再改动页面可见性。
+        // 修复前，快速连点导航时旧过渡的淡出回调会把新一轮正在淡入的页面 Collapse，
+        // 最终所有页面都被隐藏，内容区只剩空白。
+        private int _pageTransitionVersion;
+        private Storyboard? _pageTransitionStoryboard;
+
         private void Nav_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button btn && Enum.TryParse<AppPage>(btn.Tag as string, out var page))
@@ -883,28 +890,46 @@ namespace MusicPlayer
                 if (active && border != null) toShow = border;
             }
 
+            if (toShow == null) return;
             if (animatePages)
                 AnimatePageSwitch(toShow);
-            else if (toShow != null)
+            else
+                ShowPageWithoutAnimation(toShow);
+        }
+
+        /// <summary>不带动画地显示目标页，并让所有未完成的过渡失效。</summary>
+        private void ShowPageWithoutAnimation(Border targetPage)
+        {
+            // 先递增代次再停旧动画：Stop 可能同步触发旧 Storyboard 的 Completed，
+            // 其回调会因代次不匹配直接返回，不会再把刚显示的目标页隐藏。
+            ++_pageTransitionVersion;
+            StopPageTransition();
+
+            foreach (var page in new[] { PageSongs, PagePlaylists, PageAlbums, PageOnline, PageSettings })
             {
-                // 无动画：只保证初始状态正确（启动时第一次调用）。
-                // 显示目标页前先清掉可能残留的动画时钟（HoldEnd 时钟会压过本地值）
-                foreach (var b in new[] { PageSongs, PagePlaylists, PageAlbums, PageOnline, PageSettings })
-                    if (b != null)
-                    {
-                        b.Visibility = (b == toShow) ? Visibility.Visible : Visibility.Collapsed;
-                        if (b == toShow)
-                        {
-                            b.ApplyAnimationClock(UIElement.OpacityProperty, null);
-                            b.Opacity = 1;
-                            if (b.RenderTransform is TranslateTransform tt)
-                            {
-                                tt.ApplyAnimationClock(TranslateTransform.XProperty, null);
-                                tt.X = 0;
-                            }
-                        }
-                    }
+                ClearPageAnimation(page);
+                bool active = ReferenceEquals(page, targetPage);
+                page.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+                page.Opacity = active ? 1 : 0;
+                if (page.RenderTransform is TranslateTransform tt)
+                    tt.X = active ? 0 : -10;
             }
+        }
+
+        /// <summary>停掉正在运行的页面过渡动画；其结束回调会因代次过期而被忽略。</summary>
+        private void StopPageTransition()
+        {
+            var sb = _pageTransitionStoryboard;
+            _pageTransitionStoryboard = null;
+            sb?.Stop(this);
+        }
+
+        /// <summary>清掉页面属性上可能残留的动画时钟（FillBehavior.HoldEnd 的时钟会压过本地值）。</summary>
+        private static void ClearPageAnimation(UIElement page)
+        {
+            page.BeginAnimation(UIElement.OpacityProperty, null);
+            if (page.RenderTransform is TranslateTransform tt)
+                tt.BeginAnimation(TranslateTransform.XProperty, null);
         }
 
         /// <summary>没有可搜索扩展时隐藏“网络音乐”页及其导航按钮；若当前正停在该页则退回歌曲列表。</summary>
@@ -930,96 +955,121 @@ namespace MusicPlayer
         /// <summary>页面切换渐变：旧页淡出+右滑 + 新页淡入+左滑。</summary>
         private void AnimatePageSwitch(Border? targetPage)
         {
-            var allPages = new[] { PageSongs, PagePlaylists, PageAlbums, PageOnline, PageSettings }
-                           .Where(b => b != null).Cast<Border>().ToList();
             if (targetPage == null) return;
+
+            var allPages = new[] { PageSongs, PagePlaylists, PageAlbums, PageOnline, PageSettings };
+
+            // 1) 先记录每页当前的透明度/位移（可能正被上一轮过渡驱动），再停掉旧动画。
+            //    停掉后把快照写回本地值，避免页面"跳"回初始值造成闪烁。
+            var snapshot = new Dictionary<Border, (double Opacity, double X)>();
+            foreach (var page in allPages)
+                snapshot[page] = (page.Opacity, GetPageOffsetX(page));
+
+            // 2) 递增代次令牌：旧过渡（含 Stop 同步触发的 Completed）从此失效，
+            //    不会再把这一轮要显示的页面 Collapse。
+            ++_pageTransitionVersion;
+            StopPageTransition();
+
+            foreach (var page in allPages)
+            {
+                ClearPageAnimation(page);
+                page.Opacity = snapshot[page].Opacity;
+                if (page.RenderTransform is TranslateTransform tt)
+                    tt.X = snapshot[page].X;
+            }
 
             var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
             var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
-            var sbAll = new System.Windows.Media.Animation.Storyboard();
-
+            var sb = new Storyboard();
             bool anyHiding = false;
-            foreach (var b in allPages)
+
+            // 3) 旧页：淡出 + 向右滑出。动画结束后由 Completed 统一 Collapse。
+            foreach (var page in allPages)
             {
-                if (b == targetPage) continue;
-                if (b.Visibility != Visibility.Visible) continue;
+                if (ReferenceEquals(page, targetPage)) continue;
+
+                if (page.Visibility != Visibility.Visible)
+                {
+                    page.Opacity = 0;
+                    if (page.RenderTransform is TranslateTransform hiddenTt)
+                        hiddenTt.X = -10;
+                    continue;
+                }
+
                 anyHiding = true;
-                // 旧页：淡出 + 向右滑出
-                var tt = GetOrCreateTranslate(b);
-                var fadeOut = new System.Windows.Media.Animation.DoubleAnimation
-                {
-                    From = b.Opacity, To = 0, Duration = PageFadeOutDur, FillBehavior = FillBehavior.HoldEnd,
-                    EasingFunction = easeIn
-                };
-                var slideOut = new System.Windows.Media.Animation.DoubleAnimation
-                {
-                    From = 0, To = 8, Duration = PageFadeOutDur, FillBehavior = FillBehavior.HoldEnd,
-                    EasingFunction = easeIn
-                };
-                System.Windows.Media.Animation.Storyboard.SetTarget(fadeOut, b);
-                System.Windows.Media.Animation.Storyboard.SetTargetProperty(fadeOut, new PropertyPath(UIElement.OpacityProperty));
-                System.Windows.Media.Animation.Storyboard.SetTarget(slideOut, b);
-                System.Windows.Media.Animation.Storyboard.SetTargetProperty(slideOut,
-                    new PropertyPath("RenderTransform.(TranslateTransform.X)"));
-                sbAll.Children.Add(fadeOut);
-                sbAll.Children.Add(slideOut);
-                // 动画完成后 Collapse，重置变换
-                object tag = b;
-                sbAll.Completed += (_, __) =>
-                {
-                    if (ReferenceEquals(tag, b))
-                    {
-                        // 必须先清掉 HoldEnd 的动画时钟，否则时钟仍占住 Opacity=0，
-                        // 后续 UpdateNavButtons 无动画显示本页时本地值不生效（页面"消失"）
-                        b.ApplyAnimationClock(UIElement.OpacityProperty, null);
-                        tt.ApplyAnimationClock(TranslateTransform.XProperty, null);
-                        b.Visibility = Visibility.Collapsed;
-                        b.Opacity = 0;
-                        tt.X = -10;
-                    }
-                };
+                AddPageFade(sb, page, snapshot[page].Opacity, 0, PageFadeOutDur, easeIn, TimeSpan.Zero);
+                AddPageSlide(sb, page, snapshot[page].X, 8, PageFadeOutDur, easeIn, TimeSpan.Zero);
             }
 
-            // 新页：在旧页淡出一半（可选）时淡入
+            // 4) 新页：在旧页淡出一半时开始淡入。
+            //    BeginTime 延迟期间属性使用本地值（= 开始时的快照），因此不会先闪一下。
+            var targetTt = GetOrCreateTranslate(targetPage);
+            if (targetPage.Visibility != Visibility.Visible)
+            {
+                targetPage.Opacity = 0;
+                targetTt.X = -10;
+                snapshot[targetPage] = (0, -10);
+            }
             targetPage.Visibility = Visibility.Visible;
-            var ttNew = GetOrCreateTranslate(targetPage);
-            ttNew.X = -10;
-            targetPage.Opacity = 0;
-            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation
-            {
-                From = 0, To = 1, Duration = PageFadeInDur, FillBehavior = FillBehavior.HoldEnd,
-                BeginTime = anyHiding ? TimeSpan.FromMilliseconds(80) : TimeSpan.Zero,
-                EasingFunction = easeOut
-            };
-            var slideIn = new System.Windows.Media.Animation.DoubleAnimation
-            {
-                From = -10, To = 0, Duration = TimeSpan.FromMilliseconds(340), FillBehavior = FillBehavior.HoldEnd,
-                BeginTime = anyHiding ? TimeSpan.FromMilliseconds(80) : TimeSpan.Zero,
-                EasingFunction = easeOut
-            };
-            System.Windows.Media.Animation.Storyboard.SetTarget(fadeIn, targetPage);
-            System.Windows.Media.Animation.Storyboard.SetTargetProperty(fadeIn, new PropertyPath(UIElement.OpacityProperty));
-            System.Windows.Media.Animation.Storyboard.SetTarget(slideIn, targetPage);
-            System.Windows.Media.Animation.Storyboard.SetTargetProperty(slideIn,
-                new PropertyPath("RenderTransform.(TranslateTransform.X)"));
-            sbAll.Children.Add(fadeIn);
-            sbAll.Children.Add(slideIn);
 
-            // 新页动画结束后，把最终值落到本地属性（清除 HoldEnd 的动画依赖），
-            // 否则后续在同一属性上的 Stop 填充动画会回退到 XAML 初始值 0 导致"页面消失"
-            object tgt = targetPage;
-            sbAll.Completed += (_, __) =>
+            TimeSpan begin = anyHiding ? TimeSpan.FromMilliseconds(80) : TimeSpan.Zero;
+            AddPageFade(sb, targetPage, snapshot[targetPage].Opacity, 1, PageFadeInDur, easeOut, begin);
+            AddPageSlide(sb, targetPage, snapshot[targetPage].X, 0, TimeSpan.FromMilliseconds(340), easeOut, begin);
+
+            // 5) 结束回调只认最新一次过渡：清掉 HoldEnd 时钟并把最终状态写成本地值，
+            //    保证目标页可见、其余页隐藏，不会出现"全部隐藏"的空白。
+            int version = _pageTransitionVersion;
+            sb.Completed += (_, __) =>
             {
-                if (ReferenceEquals(tgt, targetPage) && targetPage.Visibility == Visibility.Visible)
+                if (version != _pageTransitionVersion) return;
+
+                if (ReferenceEquals(_pageTransitionStoryboard, sb))
+                    _pageTransitionStoryboard = null;
+
+                foreach (var page in allPages)
                 {
-                    targetPage.ApplyAnimationClock(UIElement.OpacityProperty, null);
-                    targetPage.SetCurrentValue(UIElement.OpacityProperty, 1.0);
-                    ttNew.ApplyAnimationClock(TranslateTransform.XProperty, null);
-                    ttNew.SetCurrentValue(TranslateTransform.XProperty, 0.0);
+                    ClearPageAnimation(page);
+                    bool active = ReferenceEquals(page, targetPage);
+                    page.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+                    page.Opacity = active ? 1 : 0;
+                    if (page.RenderTransform is TranslateTransform tt)
+                        tt.X = active ? 0 : -10;
                 }
             };
 
-            sbAll.Begin(this, true);
+            _pageTransitionStoryboard = sb;
+            sb.Begin(this, true);
+        }
+
+        private static double GetPageOffsetX(UIElement page) =>
+            page.RenderTransform is TranslateTransform tt ? tt.X : 0;
+
+        /// <summary>给页面加一段透明度动画（HoldEnd，结束时由 Completed 统一落定）。</summary>
+        private static void AddPageFade(Storyboard sb, UIElement target, double from, double to,
+            TimeSpan duration, IEasingFunction easing, TimeSpan beginTime)
+        {
+            var anim = new DoubleAnimation
+            {
+                From = from, To = to, Duration = duration, BeginTime = beginTime,
+                EasingFunction = easing, FillBehavior = FillBehavior.HoldEnd
+            };
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, new PropertyPath(UIElement.OpacityProperty));
+            sb.Children.Add(anim);
+        }
+
+        /// <summary>给页面加一段水平位移动画（HoldEnd，结束时由 Completed 统一落定）。</summary>
+        private static void AddPageSlide(Storyboard sb, UIElement target, double from, double to,
+            TimeSpan duration, IEasingFunction easing, TimeSpan beginTime)
+        {
+            var anim = new DoubleAnimation
+            {
+                From = from, To = to, Duration = duration, BeginTime = beginTime,
+                EasingFunction = easing, FillBehavior = FillBehavior.HoldEnd
+            };
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, new PropertyPath("RenderTransform.(TranslateTransform.X)"));
+            sb.Children.Add(anim);
         }
 
         private static TranslateTransform GetOrCreateTranslate(UIElement el)
@@ -2670,7 +2720,22 @@ namespace MusicPlayer
                 _vm.EnsureThumbnail(track);
         }
 
+        /// <summary>列表行使用回收式虚拟化：滚动复用容器时只会改变 DataContext，
+        /// 不会再触发 Loaded。这里在绑定到新曲目时补一次封面请求，否则滚出首屏
+        /// （或被回收过的行）会一直显示空白封面。</summary>
+        private void TrackThumbnail_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (sender is FrameworkElement { DataContext: MusicPlayer.Models.Track track })
+                _vm.EnsureThumbnail(track);
+        }
+
         private void AlbumCover_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { DataContext: AlbumGroup album })
+                _vm.EnsureAlbumCover(album);
+        }
+
+        private void AlbumCover_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
             if (sender is FrameworkElement { DataContext: AlbumGroup album })
                 _vm.EnsureAlbumCover(album);

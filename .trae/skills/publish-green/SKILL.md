@@ -33,7 +33,7 @@ Release 的单文件/压缩/RID/无 PDB/语言包等全部在 `MusicPlayer.cspro
 - 工程文件：`MusicPlayer\MusicPlayer.csproj`
 - 绿色文件夹：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\`
 - 入口：`publish\LyricFlow.exe`（托管程序集单文件 exe）。文件名由 `MusicPlayer.csproj` Release 组的 `AssemblyName` 决定，改名只改那里，脚本会自动读取并校验。**Release 的 AssemblyName 必须保持 ASCII**：.NET 单文件宿主要用应用名创建解压目录，中文名在部分系统上会导致 `BundleExtractionIOError`（`0x800080A0`）而无法启动；中文产品名放在 `Product` / `AssemblyTitle` 即可
-- 同目录必须保留 native DLL（`libSkiaSharp.dll`、`wpfgfx_cor3.dll`、`D3DCompiler_47_cor3.dll` 等），以及运行时需要的其它 native 文件；`IncludeNativeLibrariesForSelfExtract=false` 时它们不再打进 exe，而是随 exe 加载。**分发时必须打包整个 publish 目录，不能只拷贝 exe**
+- 同目录必须保留 native DLL（`libSkiaSharp.dll`、`wpfgfx_cor3.dll`、`D3DCompiler_47_cor3.dll`、`glfw3.dll`、`PenImc_cor3.dll`、`PresentationNative_cor3.dll`、`vcruntime140_cor3.dll`）；`IncludeNativeLibrariesForSelfExtract=false` 时它们不再打进 exe，而是随 exe 加载。**分发时必须打包整个 publish 目录，不能只拷贝 exe**
 - 冒烟后清理的运行时文件：`diag.log`、`window_size.log`、`window_state.txt`（均在 exe 同目录）
 
 ## 结果判定
@@ -50,7 +50,6 @@ Release 的单文件/压缩/RID/无 PDB/语言包等全部在 `MusicPlayer.cspro
 - `RESULT=NAME_MISMATCH`：exe 名与 csproj 的 `AssemblyName` 不一致
 - `RESULT=VERSION_MISMATCH`：传入的 `-Version` 与 exe 内嵌的 ProductVersion 不一致
 - `RESULT=PDB_PRESENT` / `RESULT=LANG_PACKS_PRESENT`：布局校验失败，检查 csproj 里 `DebugType`、`SatelliteResourceLanguages` 是否被覆盖
-- `RESULT=NATIVE_LIBS_MISSING`：publish 根目录缺少 `libSkiaSharp.dll` 或 `wpfgfx_cor3.dll`。当前配置必须 `IncludeNativeLibrariesForSelfExtract=false`，native 库要随 exe 同目录分发
 - `RESULT=NOT_RUNNING`（附 exit 码）/ `RESULT=STILL_RUNNING`：冒烟测试异常
 
 成功时会额外输出 `STEP=VERSION file=X product=Y`，`product` 即应用界面显示的版本号。

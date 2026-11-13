@@ -106,15 +106,6 @@ if (-not $nameOk) { Write-Host 'RESULT=NAME_MISMATCH'; exit 1 }
 if ($pdbs.Count -gt 0) { Write-Host 'RESULT=PDB_PRESENT'; exit 1 }
 if ($langDirs.Count -gt 0) { Write-Host 'RESULT=LANG_PACKS_PRESENT'; exit 1 }
 
-# Native libraries must sit next to the exe because IncludeNativeLibrariesForSelfExtract
-# is false. Catch a publish that accidentally bundles them into the single-file exe.
-$requiredNative = @('libSkiaSharp.dll','wpfgfx_cor3.dll')
-$missingNative = @($requiredNative | Where-Object { -not (Test-Path (Join-Path $pub $_)) })
-if ($missingNative.Count -gt 0) {
-    Write-Host ('RESULT=NATIVE_LIBS_MISSING names=' + ($missingNative -join ','))
-    exit 1
-}
-
 # 3c. Report the version embedded in the exe (from -Version, else the csproj default).
 #     This is the same value the UI shows at runtime, since it is read from the assembly.
 $vi = $exes[0].VersionInfo

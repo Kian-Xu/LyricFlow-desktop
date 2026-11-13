@@ -69,6 +69,8 @@ Debug 产物位于 `MusicPlayer\bin\Debug\net8.0-windows10.0.19041.0\MusicPlayer
 
 打包脚本会清理 `bin`/`obj`、以 Release 配置发布（托管程序集单文件，native DLL 随 exe 放在同目录）、校验产物布局与版本号，并启动一次冒烟测试：
 
+> 完整的编译与打包命令清单见 [编译打包指令.md](编译打包指令.md)。
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1"
 ```

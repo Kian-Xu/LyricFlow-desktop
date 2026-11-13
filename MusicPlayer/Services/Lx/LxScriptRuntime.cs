@@ -26,7 +26,9 @@ namespace MusicPlayer.Services.Lx
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<string, TaskCompletionSource<(bool ok, string? json)>> _pending = new();
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _httpInflight = new();
+        private readonly SemaphoreSlim _httpGate = new(8, 8);
         private volatile bool _disposed;
+        private volatile bool _faulted;
         private int _scriptRequestCount;
         private string _defaultCookie = "";
 
@@ -35,6 +37,9 @@ namespace MusicPlayer.Services.Lx
 
         /// <summary>脚本通过 lx.request 发起的请求计数（用于动态延长 inited 等待）</summary>
         public int ScriptRequestCount => _scriptRequestCount;
+
+        /// <summary>引擎曾超时/不可用；调用方应丢弃该运行时并重建。</summary>
+        public bool IsFaulted => _faulted;
 
         public LxScriptRuntime()
         {
@@ -47,8 +52,9 @@ namespace MusicPlayer.Services.Lx
         /// <summary>设置默认 Cookie（音源头部声明的账号信息；脚本未显式带 Cookie 时附加）</summary>
         public void SetDefaultCookie(string cookie) => _defaultCookie = cookie ?? "";
 
-        /// <summary>在引擎线程执行脚本代码（脚本加载入口）。scriptInfoJson 先注入为 lx.currentScriptInfo。</summary>
-        public Task ExecuteScriptAsync(string code, string scriptInfoJson)
+        /// <summary>在引擎线程执行脚本代码（脚本加载入口）。scriptInfoJson 先注入为 lx.currentScriptInfo。
+        /// rawScript 单独注入，避免把整份脚本源码再 JSON 序列化一遍。</summary>
+        public Task ExecuteScriptAsync(string code, string scriptInfoJson, string? rawScript = null)
         {
             var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!Post(engine =>
@@ -56,12 +62,18 @@ namespace MusicPlayer.Services.Lx
                 try
                 {
                     engine.SetValue("__lx_script_info_json", scriptInfoJson);
+                    if (rawScript != null) engine.SetValue("__lx_raw_script", rawScript);
                     // currentScriptInfo 在 bootstrap 初始化时已固化，这里执行前刷新一次
-                    engine.Execute("try { globalThis.lx.currentScriptInfo = JSON.parse(globalThis.__lx_script_info_json || '{}'); } catch(e) {}");
+                    engine.Execute("try { globalThis.lx.currentScriptInfo = JSON.parse(globalThis.__lx_script_info_json || '{}'); " +
+                                   "if (globalThis.__lx_raw_script !== undefined) globalThis.lx.currentScriptInfo.rawScript = globalThis.__lx_raw_script; } catch(e) {}");
                     engine.Execute(code);
                     tcs.TrySetResult();
                 }
-                catch (Exception ex) { tcs.TrySetException(ex); }
+                catch (Exception ex)
+                {
+                    if (ex is TimeoutException) Fault();
+                    tcs.TrySetException(ex);
+                }
             }))
                 tcs.TrySetException(new InvalidOperationException("script runtime queue is full"));
             return tcs.Task;
@@ -78,7 +90,11 @@ namespace MusicPlayer.Services.Lx
                     var v = engine.Evaluate(expression);
                     tcs.TrySetResult(v.IsString() ? v.AsString() : v.ToString());
                 }
-                catch { tcs.TrySetResult(null); }
+                catch (Exception ex)
+                {
+                    if (ex is TimeoutException) Fault();
+                    tcs.TrySetResult(null);
+                }
             }))
                 tcs.TrySetResult(null);
             return tcs.Task;
@@ -113,6 +129,7 @@ namespace MusicPlayer.Services.Lx
             }
             catch (TimeoutException)
             {
+                Fault();
                 DiagLog.Log("LxRt", $"request {action}/{source} TIMEOUT ({timeout.TotalSeconds}s)");
                 return null;
             }
@@ -124,15 +141,23 @@ namespace MusicPlayer.Services.Lx
             finally { _pending.TryRemove(key, out _); }
         }
 
-        public bool HasRequestHandler()
+        public async Task<bool> HasRequestHandlerAsync(TimeSpan? timeout = null)
         {
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!Post(engine =>
             {
                 try { tcs.TrySetResult(engine.Evaluate("typeof globalThis.__lx_has_request_handler === 'function' ? globalThis.__lx_has_request_handler() : false").AsBoolean()); }
-                catch { tcs.TrySetResult(false); }
+                catch (Exception ex)
+                {
+                    if (ex is TimeoutException) Fault();
+                    tcs.TrySetResult(false);
+                }
             })) return false;
-            try { return tcs.Task.Wait(TimeSpan.FromSeconds(2)); } catch { return false; }
+            try
+            {
+                return await tcs.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch { return false; }
         }
 
         // ================= 引擎线程 =================
@@ -154,32 +179,53 @@ namespace MusicPlayer.Services.Lx
             }
             catch (Exception ex)
             {
+                _faulted = true;
                 _ready.TrySetException(ex);
                 DiagLog.Log("LxRt", "engine init failed: " + ex);
                 return;
             }
 
-            while (!_disposed)
+            while (!_disposed && !_faulted)
             {
                 try
                 {
-                    if (_work.TryTake(out var item, 15))
+                    if (_work.TryTake(out var item, 25))
                     {
                         try { item(engine); }
-                        catch (Exception ex) { DiagLog.Log("LxRt", "work item error: " + ex.Message); }
+                        catch (Exception ex)
+                        {
+                            if (ex is TimeoutException) Fault();
+                            DiagLog.Log("LxRt", "work item error: " + ex.Message);
+                        }
                     }
                     // Jint 4.x：ProcessTasks 强制处理微任务/常规任务队列（替代 3.x 的 RunAvailableContinuations）
                     try { engine.Advanced.ProcessTasks(); } catch { /* ignore */ }
-                    try { engine.Evaluate("globalThis.__lx_pump()"); } catch { /* ignore */ }
+                    // 用 Invoke 调已定义的函数，避免每 25ms 重新解析一段脚本源码。
+                    try { engine.Invoke("__lx_pump"); } catch { /* ignore */ }
                 }
                 catch (Exception ex) { DiagLog.Log("LxRt", "loop error: " + ex); }
+            }
+        }
+
+        /// <summary>标记运行时不可用：取消在途 HTTP，并让引擎线程退出；下次使用时会重建。</summary>
+        private void Fault()
+        {
+            if (_faulted) return;
+            _faulted = true;
+            foreach (var kv in _pending)
+            {
+                try { kv.Value.TrySetResult((false, "runtime faulted")); } catch { /* ignore */ }
+            }
+            foreach (var kv in _httpInflight)
+            {
+                try { kv.Value.Cancel(); } catch { /* ignore */ }
             }
         }
 
         /// <summary>投递到引擎线程；队列已满/已释放时返回 false（调用方应快速失败）。</summary>
         private bool Post(Action<Engine> item)
         {
-            if (_disposed) return false;
+            if (_disposed || _faulted) return false;
             try
             {
                 if (item == null) return false;
@@ -275,25 +321,39 @@ namespace MusicPlayer.Services.Lx
             _httpInflight[id] = cts;
             _ = Task.Run(async () =>
             {
-                var resp = await LxHttpExecutor.SendAsync(url, opt, cts.Token).ConfigureAwait(false);
-                _httpInflight.TryRemove(id, out _);
-                cts.Dispose();
-                Post(engine =>
+                try { await _httpGate.WaitAsync(cts.Token).ConfigureAwait(false); }
+                catch
                 {
-                    string js;
-                    if (resp.Error != null)
+                    _httpInflight.TryRemove(id, out _);
+                    cts.Dispose();
+                    return;
+                }
+                try
+                {
+                    var resp = await LxHttpExecutor.SendAsync(url, opt, cts.Token).ConfigureAwait(false);
+                    _httpInflight.TryRemove(id, out _);
+                    cts.Dispose();
+                    Post(engine =>
                     {
-                        js = $"globalThis.__lx_http_complete({Js(id)},{Js(resp.Error)},null,null,false)";
-                    }
-                    else
-                    {
-                        var bodyB64 = Convert.ToBase64String(resp.Raw);
-                        bool isBinary = ContainsNonUtf8Bytes(resp.Raw);
-                        var respJson = BuildResponseJson(resp, isBinary);
-                        js = $"globalThis.__lx_http_complete({Js(id)},null,{Js(respJson)},{Js(bodyB64)},{(isBinary ? "true" : "false")})";
-                    }
-                    engine.Execute(js);
-                });
+                        string js;
+                        if (resp.Error != null)
+                        {
+                            js = $"globalThis.__lx_http_complete({Js(id)},{Js(resp.Error)},null,null,false)";
+                        }
+                        else
+                        {
+                            var bodyB64 = Convert.ToBase64String(resp.Raw);
+                            bool isBinary = ContainsNonUtf8Bytes(resp.Raw);
+                            var respJson = BuildResponseJson(resp, isBinary);
+                            js = $"globalThis.__lx_http_complete({Js(id)},null,{Js(respJson)},{Js(bodyB64)},{(isBinary ? "true" : "false")})";
+                        }
+                        engine.Execute(js);
+                    });
+                }
+                finally
+                {
+                    _httpGate.Release();
+                }
             });
         }
 

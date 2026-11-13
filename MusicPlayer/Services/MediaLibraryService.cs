@@ -131,15 +131,21 @@ namespace MusicPlayer.Services
                             lock (tracks) tracks.Add(item.Track);
                             // 标签读取失败时不写缓存，下次启动重试
                             if (item.TagReadSucceeded)
-                                cache[path] = new CachedMeta
+                            {
+                                // cache 是普通 Dictionary，多个文件任务并行写入必须串行化。
+                                lock (cache)
                                 {
-                                    MTimeUtcTicks = GetMTimeUtcTicks(path),
-                                    Title = item.Track.Title,
-                                    Artist = item.Track.Artist,
-                                    Album = item.Track.Album,
-                                    DurationMs = item.Track.Duration.TotalMilliseconds,
-                                    LyricPath = item.LyricPath
-                                };
+                                    cache[path] = new CachedMeta
+                                    {
+                                        MTimeUtcTicks = GetMTimeUtcTicks(path),
+                                        Title = item.Track.Title,
+                                        Artist = item.Track.Artist,
+                                        Album = item.Track.Album,
+                                        DurationMs = item.Track.Duration.TotalMilliseconds,
+                                        LyricPath = item.LyricPath
+                                    };
+                                }
+                            }
                         }
                     }
                     catch { /* 单个文件失败不影响整体 */ }

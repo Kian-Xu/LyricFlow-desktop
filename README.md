@@ -81,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 
 - 脚本会从自身位置向上查找 `MusicPlayer\MusicPlayer.csproj`，项目目录改名或移动后无需修改脚本。
 - 产物位置：`MusicPlayer\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\LyricFlow.exe`
-- **publish 目录里的 native DLL（`libSkiaSharp.dll`、`WebView2Loader.dll`、`wpfgfx_cor3.dll` 等）和 `runtimes\` 必须与 exe 一起分发**；不要只拷贝 exe，否则无法启动。直接压缩整个 `publish` 目录即可。
+- **publish 目录里的 native DLL（`libSkiaSharp.dll`、`wpfgfx_cor3.dll` 等）必须与 exe 一起分发**；不要只拷贝 exe，否则无法启动。直接压缩整个 `publish` 目录即可。
 - 以脚本最后一行 `RESULT=OK` 判定成功；其余失败码见 [`.trae/skills/publish-green/SKILL.md`](.trae/skills/publish-green/SKILL.md)。
 
 > 版本号以 [`MusicPlayer.csproj`](MusicPlayer/MusicPlayer.csproj) 中的 `<Version>` 为准；不传 `-Version` 时使用该默认值。

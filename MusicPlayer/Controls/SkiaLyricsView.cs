@@ -126,6 +126,10 @@ namespace MusicPlayer.Controls
         private readonly SKElement _skia;
         private bool _loopSubscribed;
         private TimeSpan _lastFrameTs = TimeSpan.Zero;
+        private TimeSpan _lastPaintTs = TimeSpan.Zero;
+        private const double MinPaintIntervalSeconds = 1.0 / 60.0;
+        private bool _hasWordLyrics;
+        private bool _hasInterludes;
         private double _curSeconds;
         private bool _playing;
 
@@ -193,10 +197,12 @@ namespace MusicPlayer.Controls
         {
             public SKImage Image = null!;
             public float Left, Top, Width, Height; // 逻辑像素，相对行原点（含模糊扩散留白）
+            public long Bytes;                     // 位图字节数，用于总内存预算
             public long LastUse;
         }
 
         private readonly Dictionary<long, LineImageEntry> _lineImages = new();
+        private long _lineImageBytes;
         private readonly SKPaint _textPaint = new() { IsAntialias = true };
         // 行位图缓存用小数目标矩形 blit，必须开启 IsAntialias（否则 Skia 会按整像素
         // 落点采样，缓存行仍只能整像素滚动；实测 IsAntialias=false 时 0.125/0.25px
@@ -208,6 +214,7 @@ namespace MusicPlayer.Controls
         private float _renderScale = -1;
         private long _frameCounter;
         private const int MaxLineImages = 64;
+        private const long MaxLineImageBytes = 96L * 1024 * 1024;
         private const byte SigmaStableFrames = 6; // 模糊档位稳定约 100ms 后才写缓存
         // 实时模糊画笔/滤镜按量化档位复用，避免过渡期每帧每行新建
         private readonly Dictionary<int, SKPaint> _liveBlurPaints = new();
@@ -369,7 +376,15 @@ namespace MusicPlayer.Controls
             _lines = lines == null ? Array.Empty<LyricLine>() : new List<LyricLine>(lines).ToArray();
             _interludes = interludes == null ? Array.Empty<LyricInterlude>() : new List<LyricInterlude>(interludes).ToArray();
             _hasDuetLines = false;
-            foreach (var l in _lines) if (l.IsDuetSecondary) { _hasDuetLines = true; break; }
+            _hasWordLyrics = false;
+            foreach (var l in _lines)
+            {
+                if (l.IsDuetSecondary) _hasDuetLines = true;
+                if (l.Segments is { Count: > 0 } || l.BackgroundSegments is { Count: > 0 })
+                    _hasWordLyrics = true;
+            }
+            _hasInterludes = _interludes.Length > 0;
+            _lastPaintTs = TimeSpan.Zero;
 
             RebuildTiming();
             _layoutDirty = true;
@@ -495,6 +510,7 @@ namespace MusicPlayer.Controls
             if (_loopSubscribed) return;
             _loopSubscribed = true;
             _lastFrameTs = TimeSpan.Zero;
+            _lastPaintTs = TimeSpan.Zero;
             System.Windows.Media.CompositionTarget.Rendering += OnFrame;
         }
 
@@ -508,6 +524,8 @@ namespace MusicPlayer.Controls
         private void OnFrame(object? sender, EventArgs e)
         {
             if (!IsVisible || _lines.Length == 0) return;
+            // 最小化时 WPF 仍可能派发 Rendering；不在后台空转全量绘制。
+            if (Window.GetWindow(this) is { WindowState: WindowState.Minimized }) return;
 
             var ts = TimeSpan.FromSeconds(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             double rawDt = _lastFrameTs == TimeSpan.Zero ? 1.0 / 60 : (ts - _lastFrameTs).TotalSeconds;
@@ -632,9 +650,13 @@ namespace MusicPlayer.Controls
             bool stylesMoving = UpdateLineStates(stylePlayLine, _anchorIdx, cur, dt, interlude);
 
             // ---- 重绘判定 ----
-            // 播放位置跳变（暂停中 seek）同样需要重绘：擦除/微升由时间推导
+            // 播放位置跳变（暂停中 seek）同样需要重绘：擦除/微升由时间推导。
+            // 没有词级数据时不再因为 _playing 强制每帧重绘：滚动/换行由偏移差触发，
+            // 大幅减少普通 LRC 在播放期间的无效全量绘制。
+            bool interludeAnimating = _playing && _hasInterludes && interlude != null;
             bool moved = _forceRedraw
-                || _playing
+                || (_playing && _hasWordLyrics)
+                || interludeAnimating
                 || double.IsNaN(_prevScroll)
                 || Math.Abs(cur - _prevCur) > 0.0005
                 || Math.Abs(_scrollOffset - _prevScroll) > 0.01
@@ -642,11 +664,17 @@ namespace MusicPlayer.Controls
                 || stylesMoving;
             _prevCur = cur;
 
-            if (moved)
+            // 高刷屏上 CompositionTarget 可能高于 60Hz；限制到 60fps，避免
+            // 对整幅 SKElement 做无意义的软件光栅化。强制重绘（换歌/换色等）不受限。
+            bool paintDue = _forceRedraw
+                || _lastPaintTs == TimeSpan.Zero
+                || (ts - _lastPaintTs).TotalSeconds >= MinPaintIntervalSeconds;
+            if (moved && paintDue)
             {
                 _prevScroll = _scrollOffset;
                 _prevLift = _liftValue;
                 _forceRedraw = false;
+                _lastPaintTs = ts;
                 _skia.InvalidateVisual();
             }
         }
@@ -1209,8 +1237,17 @@ namespace MusicPlayer.Controls
             if (entry == null) return null;
             entry.LastUse = _frameCounter;
 
-            if (_lineImages.Count >= MaxLineImages) EvictLineImages(MaxLineImages / 4);
-            _lineImages[key] = entry;
+            // 同时限制张数和总字节数：4K/高 DPI 下单张行图可能达到数 MB，
+            // 只按张数淘汰会让缓存膨胀到数百 MB。
+            while (_lineImages.Count > 0 &&
+                   (_lineImages.Count >= MaxLineImages || _lineImageBytes + entry.Bytes > MaxLineImageBytes))
+                EvictLineImages(1);
+
+            if (entry.Bytes <= MaxLineImageBytes)
+            {
+                _lineImages[key] = entry;
+                _lineImageBytes += entry.Bytes;
+            }
             return entry;
         }
 
@@ -1260,6 +1297,7 @@ namespace MusicPlayer.Controls
                 Top = -padL,
                 Width = wPx / scale,
                 Height = hPx / scale,
+                Bytes = (long)wPx * hPx * 4,
             };
         }
 
@@ -1355,15 +1393,19 @@ namespace MusicPlayer.Controls
                     }
                 }
                 if (!found) break;
-                _lineImages[oldestKey].Image.Dispose();
+                var victim = _lineImages[oldestKey];
+                victim.Image.Dispose();
+                _lineImageBytes -= victim.Bytes;
                 _lineImages.Remove(oldestKey);
             }
+            if (_lineImageBytes < 0) _lineImageBytes = 0;
         }
 
         private void ClearImageCache()
         {
             foreach (var kv in _lineImages) kv.Value.Image.Dispose();
             _lineImages.Clear();
+            _lineImageBytes = 0;
         }
 
         private void DrawLine(SKCanvas canvas, int i, LineLayout layout,

@@ -386,13 +386,12 @@ namespace MusicPlayer.Services
                 description = info.Description,
                 version = info.Version,
                 author = info.Author,
-                homepage = info.Homepage,
-                rawScript = code
+                homepage = info.Homepage
             });
 
             try
             {
-                await runtime.ExecuteScriptAsync(code, scriptInfoJson).ConfigureAwait(false);
+                await runtime.ExecuteScriptAsync(code, scriptInfoJson, code).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -778,7 +777,7 @@ namespace MusicPlayer.Services
             {
                 if (attempt > 0) await Task.Delay(1000).ConfigureAwait(false);
 
-                runtime = await RebuildRuntimeAsync(lookupId, srcInfo).ConfigureAwait(false);
+                runtime = await RebuildRuntimeAsync(lookupId, srcInfo, force: attempt > 0).ConfigureAwait(false);
                 if (runtime == null) break;
 
                 platform = srcInfo.Platforms.FirstOrDefault(p => p.SourceKey == sourceKey) ?? platform;
@@ -860,7 +859,7 @@ namespace MusicPlayer.Services
                 return ("", null, lyric, cover, null);
 
             // 重建一次运行时刷新 token，供所有候选平台共用（避免每个平台各重建一次）
-            var runtime = await RebuildRuntimeAsync(lookupId, src).ConfigureAwait(false);
+            var runtime = await RebuildRuntimeAsync(lookupId, src, force: false).ConfigureAwait(false);
             string cacheKey = BuildUrlCacheKey(sourceId, sourceKey, musicInfo, quality);
             var keyword = string.IsNullOrWhiteSpace(artist) ? title : $"{title} {artist}";
 
@@ -980,19 +979,27 @@ namespace MusicPlayer.Services
         }
 
         /// <summary>
-        /// 重建音源运行时（每次播放前执行）：让脚本重新执行初始化（星海脚本借此重新 fetchIp 生成短时 token）。
+        /// 取得音源运行时：健康实例直接复用（不再每首歌重新执行脚本、重新等 inited）；
+        /// 只有缓存未命中后的重试、或运行时已超时/故障时才真正重建。
         /// 同一音源并发播放时串行化；重建失败则回退到旧运行时。
         /// </summary>
-        private async Task<LxScriptRuntime?> RebuildRuntimeAsync(string sourceId, MusicSourceInfo info)
+        private async Task<LxScriptRuntime?> RebuildRuntimeAsync(string sourceId, MusicSourceInfo info, bool force)
         {
+            if (!force && _runtimes.TryGetValue(sourceId, out var reusable) && !reusable.IsFaulted)
+                return reusable;
+
             var code = info.SourceCode;
             if (string.IsNullOrWhiteSpace(code))
-                return _runtimes.TryGetValue(sourceId, out var existing) ? existing : null;
+                return _runtimes.TryGetValue(sourceId, out var existing) && !existing.IsFaulted ? existing : null;
 
             var gate = _rebuildLocks.GetOrAdd(sourceId, _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync().ConfigureAwait(false);
             try
             {
+                // 等锁期间别的调用可能已经建好健康运行时，直接复用，避免重复执行脚本。
+                if (!force && _runtimes.TryGetValue(sourceId, out var ready) && !ready.IsFaulted)
+                    return ready;
+
                 LxScriptRuntime? old = _runtimes.TryGetValue(sourceId, out var prior) ? prior : null;
                 var sw = Stopwatch.StartNew();
                 try

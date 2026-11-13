@@ -42,7 +42,7 @@
      </Target>
    ```
 
-   WebView2 / NAudio 的 `PackageReference` 剥离期间**未移除**，无需恢复。
+   主工程已移除 WebView2 / NAudio 的 `PackageReference`（当前主程序不使用）；恢复壁纸功能时需在 `MusicPlayer.csproj` 中重新加入 `Microsoft.Web.WebView2` 与 `NAudio`。
 
 3. **`MusicPlayer\Models\Track.cs`**：`AppPage` 枚举恢复 `Wallpaper` 值（Online 与 Settings 之间）：
    `public enum AppPage { Songs, Playlists, Albums, Online, Wallpaper, Settings }`

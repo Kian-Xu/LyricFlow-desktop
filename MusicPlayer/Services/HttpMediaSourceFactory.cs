@@ -57,8 +57,10 @@ namespace MusicPlayer.Services
 
         private readonly Uri _uri;
         private readonly Dictionary<string, string> _headers;
+        private readonly object _streamSync = new();
         private ulong _size = UnknownSize;
         private bool _supportsRange;
+        private string _contentType = "audio/mpeg";
         /// <summary>不支持 Range 时整段缓冲一次，后续读取都在此切片，避免反复整文件下载。</summary>
         private byte[]? _fullBuffer;
 
@@ -87,6 +89,7 @@ namespace MusicPlayer.Services
             req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
             using var resp = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
             int code = (int)resp.StatusCode;
+            _contentType = ResolveContentType(resp, _uri);
             if (code == 206)
             {
                 _supportsRange = true;
@@ -113,6 +116,24 @@ namespace MusicPlayer.Services
             DiagLog.Log("LxHttp", $"probe {_uri.Host}: range={_supportsRange}, size={(_size == UnknownSize ? "unknown" : _size.ToString())}");
         }
 
+        private static string ResolveContentType(HttpResponseMessage resp, Uri uri)
+        {
+            var mediaType = resp.Content.Headers.ContentType?.MediaType;
+            if (!string.IsNullOrWhiteSpace(mediaType) &&
+                mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+                return mediaType;
+
+            return uri.AbsolutePath.ToLowerInvariant() switch
+            {
+                var p when p.EndsWith(".flac") => "audio/flac",
+                var p when p.EndsWith(".m4a") || p.EndsWith(".mp4") => "audio/mp4",
+                var p when p.EndsWith(".aac") => "audio/aac",
+                var p when p.EndsWith(".wav") => "audio/wav",
+                var p when p.EndsWith(".ogg") || p.EndsWith(".oga") => "audio/ogg",
+                _ => "audio/mpeg"
+            };
+        }
+
         private HttpRequestMessage BuildRequest()
         {
             var req = new HttpRequestMessage(HttpMethod.Get, _uri);
@@ -127,26 +148,57 @@ namespace MusicPlayer.Services
         // ---------------- IRandomAccessStream ----------------
         public bool CanRead => true;
         public bool CanWrite => false;
-        public string ContentType => "audio/mpeg";
+        public string ContentType => _contentType;
 
         public ulong Size { get => _size; set { /* 只读：媒体引擎可能尝试设置，忽略 */ } }
         public ulong Position { get; private set; }
 
-        public void Seek(ulong position) => Position = position;
+        public void Seek(ulong position)
+        {
+            Position = position;
+            // 顺序读取缓存有自己的位置，Seek 后必须丢弃，否则同一个 IInputStream
+            // 上的下一次 ReadAsync 会从旧位置继续。
+            ChunkedInputStream? old;
+            lock (_streamSync)
+            {
+                old = _seqReader;
+                _seqReader = null;
+            }
+            try { old?.Dispose(); } catch { /* ignore */ }
+        }
 
         public IInputStream GetInputStreamAt(ulong position) => new ChunkedInputStream(this, position);
 
         public IOutputStream GetOutputStreamAt(ulong position) => throw new NotSupportedException("只读流");
 
-        public IRandomAccessStream CloneStream() => throw new NotSupportedException("不支持 CloneStream");
+        public IRandomAccessStream CloneStream()
+        {
+            // 共享只读缓冲/大小信息，但克隆有独立的位置和顺序读取缓存。
+            return new HttpRandomAccessStream(this);
+        }
+
+        private HttpRandomAccessStream(HttpRandomAccessStream source)
+        {
+            _uri = source._uri;
+            _headers = new Dictionary<string, string>(source._headers, StringComparer.OrdinalIgnoreCase);
+            _size = source._size;
+            _supportsRange = source._supportsRange;
+            _contentType = source._contentType;
+            _fullBuffer = source._fullBuffer;
+        }
 
         // CsWinRT 投影中 IRandomAccessStream 继承 IInputStream/IOutputStream，需显式实现
         private ChunkedInputStream? _seqReader;
 
         public IAsyncOperationWithProgress<IBuffer, uint> ReadAsync(IBuffer buffer, uint count, InputStreamOptions options)
         {
-            _seqReader ??= (ChunkedInputStream)GetInputStreamAt(Position);
-            return _seqReader.ReadAsync(buffer, count, options);
+            ChunkedInputStream reader;
+            lock (_streamSync)
+            {
+                _seqReader ??= (ChunkedInputStream)GetInputStreamAt(Position);
+                reader = _seqReader;
+            }
+            return reader.ReadAsync(buffer, count, options);
         }
 
         public IAsyncOperationWithProgress<uint, uint> WriteAsync(IBuffer buffer) => throw new NotSupportedException("只读流");
@@ -184,6 +236,12 @@ namespace MusicPlayer.Services
             using var resp = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode} fetching range {start}-{end}");
+
+            // 探测时支持 Range，但个别 CDN 在后续请求返回 200 全量内容；
+            // 此时响应体从 0 开始，不能当作 start 位置的数据使用。
+            if (start > 0 && resp.StatusCode == HttpStatusCode.OK)
+                throw new HttpRequestException($"server ignored Range for {start}-{end}");
+
             using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
             var buffer = new byte[maxBytes];
@@ -198,7 +256,17 @@ namespace MusicPlayer.Services
             return total == maxBytes ? buffer : buffer[..total];
         }
 
-        public void Dispose() { /* 静态 Client 共享，无需释放 */ }
+        public void Dispose()
+        {
+            ChunkedInputStream? old;
+            lock (_streamSync)
+            {
+                old = _seqReader;
+                _seqReader = null;
+            }
+            try { old?.Dispose(); } catch { /* ignore */ }
+            _fullBuffer = null;
+        }
 
         private sealed class ChunkedInputStream : IInputStream
         {

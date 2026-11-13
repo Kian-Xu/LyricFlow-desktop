@@ -4,7 +4,6 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <RootNamespace>MusicPlayer</RootNamespace>
@@ -33,7 +32,7 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <!-- WPF / SkiaSharp / WebView2 依赖原生库（wpfgfx_cor3、libSkiaSharp、WebView2Loader 等）。
+    <!-- WPF / SkiaSharp 依赖原生库（wpfgfx_cor3、libSkiaSharp 等）。
          保持 false：原生库不嵌入 exe，而是随 exe 放在 publish 同目录，
          启动时不再解压到 %TEMP%\.net，避免受限临时目录/杀软导致 0x800080A0。
          分发时必须把 publish 目录整体打包，不能只拷贝 LyricFlow.exe。 -->
@@ -55,8 +54,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <PackageReference Include="NAudio" Version="2.3.0" />
     <PackageReference Include="Jint" Version="4.16.4" />
     <PackageReference Include="SkiaSharp.Views.WPF" Version="3.116.1" />
   </ItemGroup>

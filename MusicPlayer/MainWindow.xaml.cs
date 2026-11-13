@@ -2545,7 +2545,6 @@ namespace MusicPlayer
         private void PlaylistBtn_Click(object sender, RoutedEventArgs e)
         {
             _vm.RefreshPlayQueue();
-            _vm.EnsureQueueThumbnails();
             PlaylistOverlay.Visibility = Visibility.Visible;
         }
 
@@ -2665,16 +2664,28 @@ namespace MusicPlayer
             return _addFolderTcs.Task;
         }
 
+        private void TrackThumbnail_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { DataContext: MusicPlayer.Models.Track track })
+                _vm.EnsureThumbnail(track);
+        }
+
+        private void AlbumCover_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { DataContext: AlbumGroup album })
+                _vm.EnsureAlbumCover(album);
+        }
+
         private void AddFolderBrowse_Click(object sender, RoutedEventArgs e)
         {
-            using var dlg = new System.Windows.Forms.FolderBrowserDialog
+            var dlg = new Microsoft.Win32.OpenFolderDialog
             {
-                Description = "选择包含音乐文件（及同名 .lrc 歌词）的文件夹",
-                ShowNewFolderButton = false
+                Title = "选择包含音乐文件（及同名 .lrc 歌词）的文件夹",
+                Multiselect = false
             };
-            if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+            if (dlg.ShowDialog(this) == true)
             {
-                _addFolderPath = dlg.SelectedPath;
+                _addFolderPath = dlg.FolderName;
                 AddFolderFolderText.Text = _addFolderPath;
                 AddFolderFolderText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
                 // 默认歌单名用文件夹名
@@ -3022,6 +3033,18 @@ namespace MusicPlayer
                 BgImageLayer.Visibility = Visibility.Collapsed;
                 BgImageLayer.Background = null;
                 ThemeService.ApplyImageBackdrop(false);
+                SyncBackgroundControls();
+                return;
+            }
+
+            // 拖动“图片透明度”时图片本身没变：只更新 Opacity，避免每次 Tick
+            // 都新建 ImageBrush、重设 Background 并触发整层重绘。
+            if (BgImageLayer.Background is ImageBrush currentBrush &&
+                ReferenceEquals(currentBrush.ImageSource, _bgImage))
+            {
+                BgImageLayer.Opacity = _vm.BackgroundOpacity;
+                BgImageLayer.Visibility = Visibility.Visible;
+                ThemeService.ApplyImageBackdrop(true);
                 SyncBackgroundControls();
                 return;
             }

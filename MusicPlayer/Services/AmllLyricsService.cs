@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace MusicPlayer.Services
@@ -75,11 +76,14 @@ namespace MusicPlayer.Services
             if (ttml != null)
             {
                 WriteCachedTtml(key, ttml);
+                // 成功结果已落盘；内存里只保留进行中的请求，避免长会话按曲目累积 TTML 文本。
+                Cache.TryRemove(key, out _);
                 return ttml;
             }
 
-            // 只有"网络正常但确实没搜到"才记负缓存；网络异常同样留待下次重试。
-            if (online) WriteNegative(key); else Cache.TryRemove(key, out _);
+            // 只有"网络正常但确实没搜到"才记负缓存；网络异常/超时同样留待下次重试。
+            Cache.TryRemove(key, out _);
+            if (online) WriteNegative(key);
             return null;
         }
 
@@ -101,21 +105,26 @@ namespace MusicPlayer.Services
         private static async Task<(string? Ttml, bool Online)> FetchAsync(string title, string? artist, string? album)
         {
             bool online = false;
+            // 调用方 6 秒后放弃等待；这里给底层 HTTP 一个同量级的上限并取消，
+            // 避免慢网下请求在后台无限延续、堆积。
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             try
             {
                 foreach (var (musicName, artistName) in BuildQueries(title, artist))
                 {
                     // 查询参数里的歌手可能被省掉（仅按歌名搜），但校验时始终用曲目真实歌手：
                     // 候选必须歌名与歌手都模糊包含，否则视为"同名不同曲"，不采用。
-                    var filename = await SearchBestAsync(musicName, artistName, album, artist).ConfigureAwait(false);
+                    cts.Token.ThrowIfCancellationRequested();
+                    var filename = await SearchBestAsync(musicName, artistName, album, artist, cts.Token).ConfigureAwait(false);
                     // 走到这里说明 HTTP 往返成功（无论是否命中），负缓存才有意义。
                     online = true;
                     if (string.IsNullOrEmpty(filename)) continue;
 
-                    var ttml = await GetLyricsAsync(filename).ConfigureAwait(false);
+                    var ttml = await GetLyricsAsync(filename, cts.Token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(ttml)) return (ttml, true);
                 }
             }
+            catch (OperationCanceledException) { online = false; /* 超时/取消：不写负缓存 */ }
             catch { /* 网络/接口异常时静默回退到音源自带歌词 */ }
             return (null, online);
         }
@@ -143,13 +152,13 @@ namespace MusicPlayer.Services
         /// 宁缺毋滥：任一条件不满足就丢弃该候选（例如 Light 不会命中 Lightly-陈奕迅），
         /// 全部候选都不满足时返回 null，由调用方回退到音源/本地歌词。</summary>
         private static async Task<string?> SearchBestAsync(string musicName, string? artistName, string? albumName,
-            string? expectedArtist)
+            string? expectedArtist, CancellationToken ct)
         {
             var url = $"{BaseUrl}/v1/lyrics/search?musicName={Uri.EscapeDataString(musicName)}&pageSize=8";
             if (!string.IsNullOrEmpty(artistName))
                 url += $"&artistName={Uri.EscapeDataString(artistName)}";
 
-            var json = await GetJsonAsync(url).ConfigureAwait(false);
+            var json = await GetJsonAsync(url, ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
@@ -252,10 +261,10 @@ namespace MusicPlayer.Services
 
         private static readonly Regex NonWordChars = new(@"[\s\p{P}\p{S}]", RegexOptions.Compiled);
 
-        private static async Task<string?> GetLyricsAsync(string filename)
+        private static async Task<string?> GetLyricsAsync(string filename, CancellationToken ct)
         {
             var url = $"{BaseUrl}/v1/lyrics/get?filename={Uri.EscapeDataString(filename)}";
-            var json = await GetJsonAsync(url).ConfigureAwait(false);
+            var json = await GetJsonAsync(url, ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
@@ -266,11 +275,11 @@ namespace MusicPlayer.Services
         }
 
         /// <summary>接口返回 application/json 但未声明 charset，显式按 UTF-8 解码，避免中文译文乱码。</summary>
-        private static async Task<string> GetJsonAsync(string url)
+        private static async Task<string> GetJsonAsync(string url, CancellationToken ct)
         {
-            using var resp = await Http.GetAsync(url).ConfigureAwait(false);
+            using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
-            var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
             return Encoding.UTF8.GetString(bytes);
         }
 

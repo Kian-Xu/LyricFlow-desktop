@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using MusicPlayer.Models;
 using MusicPlayer.Services;
 using MusicPlayer.Services.Lx;
@@ -48,12 +49,14 @@ namespace MusicPlayer.ViewModels
             "MusicPlayer", "ui-state.json");
 
         private bool _uiStateRestored;
+        private bool _uiStateDirty;
+        private DispatcherTimer? _uiSaveTimer;
 
         public ObservableCollection<Track> Tracks { get; } = new();
         public ObservableCollection<Track> FilteredTracks { get; } = new();
         /// <summary>当前播放列表（播放队列）的快照，供播放列表弹窗展示。</summary>
         public ObservableCollection<Track> PlayQueue { get; } = new();
-        public ObservableCollection<LyricLine> CurrentLyrics { get; } = new();
+        public BulkObservableCollection<LyricLine> CurrentLyrics { get; } = new();
         public ObservableCollection<AlbumGroup> Albums { get; } = new();
         /// <summary>全部专辑（网格按页从 <see cref="Albums"/> 增量放出，避免一次性建满卡片）。</summary>
         private readonly List<AlbumGroup> _allAlbums = new();
@@ -681,6 +684,15 @@ namespace MusicPlayer.ViewModels
         /// <summary>被 AMLL 歌词覆盖前各曲目的原歌词（_amllGate 保护）。
         /// 关闭"优先 TTML"时据此恢复到开启前的状态。</summary>
         private readonly Dictionary<Track, IReadOnlyList<LyricLine>> _amllOriginalLyrics = new();
+        private readonly Queue<Track> _amllOriginalOrder = new();
+        private const int AmllOriginalLyricsLimit = 128;
+
+        // 本地歌词是“可重新解析”的缓存：只保留最近播放的若干首，避免长会话里
+        // 整个曲库的 LyricLine 对象一直驻留。被淘汰的曲目下次播放时由
+        // EnsureLyricsLoaded 从 .lrc/.lrcx/.ttml 重新解析。
+        private readonly LinkedList<Track> _localLyricsLru = new();
+        private readonly HashSet<Track> _localLyricsLruSet = new();
+        private const int LocalLyricsCacheLimit = 16;
 
         /// <summary>主题/强调色/封面染色开关变化时触发，UI 层据此重刷配色。</summary>
         public event Action? AppearanceChanged;
@@ -1550,10 +1562,9 @@ namespace MusicPlayer.ViewModels
         }
 
         /// <summary>
-        /// 启动后分三段装载列表封面：优先当前播放曲目附近的窗口（列表会滚动到这里），
-        /// 其次是列表开头的首屏，最后补全整库。
-        /// 三段必须串行 await：封面解码是串行瓶颈，一旦把整库一次性排进并发闸门，
-        /// 后加入的"高优先级"任务只会排在几百个任务之后，可视区反而更晚出图。
+        /// 启动后只装载“当前播放曲目附近 + 首屏”的封面；其余曲目由列表虚拟化后的
+        /// 行容器在 Loaded 时按需请求，避免启动即遍历整个曲库、加载成千上万张封面。
+        /// 两段必须串行 await：封面解码是串行瓶颈，先保证可视区先出图。
         /// </summary>
         public void StartThumbnailLoading()
         {
@@ -1578,23 +1589,20 @@ namespace MusicPlayer.ViewModels
                     if (near.Count > 0)
                         await MediaLibraryService.LoadThumbnailsAsync(near).ConfigureAwait(false);
                     await MediaLibraryService.LoadThumbnailsAsync(head).ConfigureAwait(false);
-                    await MediaLibraryService.LoadThumbnailsAsync(visible).ConfigureAwait(false);
                 }
                 catch { /* 封面失败不影响使用 */ }
             });
         }
 
-        /// <summary>
-        /// 按需补齐一批曲目的列表封面。会话恢复会按路径重建 Track 实例，这些实例不在
-        /// Tracks 集合里，启动时的整库加载不会覆盖它们；歌单详情、播放队列也可能早于
-        /// 后台加载完成就显示。这些视图填充数据后主动补一轮，已加载的直接跳过。
-        /// </summary>
-        private void EnsureThumbnails(IEnumerable<Track> tracks)
+        /// <summary>列表行/专辑卡片真正进入可视树时按需加载一张封面。</summary>
+        public void EnsureThumbnail(Track? track)
         {
-            var missing = tracks.Where(t => t.Thumbnail == null).ToList();
-            if (missing.Count == 0) return;
-            _ = Task.Run(() => MediaLibraryService.LoadThumbnailsAsync(missing));
+            if (track == null || track.Thumbnail != null) return;
+            _ = Task.Run(() => MediaLibraryService.LoadThumbnailsAsync(new[] { track }));
         }
+
+        /// <summary>专辑卡片进入可视树时加载该专辑首曲的封面。</summary>
+        public void EnsureAlbumCover(AlbumGroup? album) => EnsureThumbnail(album?.FirstTrack);
 
         /// <summary>扫描文件夹并创建歌单。歌单保存曲目路径列表并持久化。</summary>
         public async Task<Playlist?> AddFolderWithPlaylistAsync(string folderPath, string playlistName)
@@ -1713,7 +1721,6 @@ namespace MusicPlayer.ViewModels
             var pathSet = new HashSet<string>(playlist.TrackPaths, StringComparer.OrdinalIgnoreCase);
             foreach (var t in SortTracks(Tracks.Where(t => pathSet.Contains(t.Path)), PlaylistSortMode))
                 PlaylistTracks.Add(t);
-            EnsureThumbnails(PlaylistTracks);
         }
 
         /// <summary>排序条件变化后重建歌单详情列表。</summary>
@@ -1808,10 +1815,6 @@ namespace MusicPlayer.ViewModels
                 if (idx >= 0 && idx < queue.Count) PlayQueue.Add(queue[idx]);
             }
         }
-
-        /// <summary>播放列表弹窗打开时补齐队列封面：会话恢复重建的 Track 实例不在 Tracks 集合中，
-        /// 启动时的整库加载不会覆盖它们，不补一轮就会一直显示空白封面。</summary>
-        public void EnsureQueueThumbnails() => EnsureThumbnails(PlayQueue);
 
         /// <summary>Rebuilds <see cref="FilteredTracks"/> based on <see cref="SearchText"/>.
         /// Called whenever the search text changes or tracks are added/removed.</summary>
@@ -1996,6 +1999,7 @@ namespace MusicPlayer.ViewModels
                 // 先加载本地歌词（本地 TTML / 增强 LRC / 普通 LRC），保证立即有内容显示；
                 // 随后异步尝试 AMLL 在线 TTML，命中则覆盖本地歌词（在线 TTML 优先级最高）。
                 EnsureLyricsLoaded(track);
+                TouchLocalLyrics(track);
                 _ = TryApplyAmllLyricsAsync(track);
             }
             RebuildCurrentLyrics(track?.Lyrics ?? Array.Empty<LyricLine>());
@@ -2045,6 +2049,57 @@ namespace MusicPlayer.ViewModels
             catch { /* 歌词解析失败不影响播放 */ }
         }
 
+        /// <summary>把本地曲目放入歌词 LRU；超出上限时释放最久未播放曲目的歌词对象。</summary>
+        private void TouchLocalLyrics(Track track)
+        {
+            if (track.SourceKind != TrackSourceKind.LocalFile) return;
+
+            if (_localLyricsLruSet.Add(track))
+            {
+                _localLyricsLru.AddLast(track);
+            }
+            else
+            {
+                var node = _localLyricsLru.Find(track);
+                if (node != null)
+                {
+                    _localLyricsLru.Remove(node);
+                    _localLyricsLru.AddLast(node);
+                }
+            }
+
+            while (_localLyricsLru.Count > LocalLyricsCacheLimit)
+            {
+                var oldest = _localLyricsLru.First;
+                if (oldest == null) break;
+                // 正在播放的曲目不淘汰；把它移到队尾后继续处理下一个。
+                if (ReferenceEquals(oldest.Value, CurrentTrack))
+                {
+                    _localLyricsLru.RemoveFirst();
+                    _localLyricsLru.AddLast(oldest.Value);
+                    continue;
+                }
+                _localLyricsLru.RemoveFirst();
+                _localLyricsLruSet.Remove(oldest.Value);
+                EvictLocalLyrics(oldest.Value);
+            }
+        }
+
+        /// <summary>释放非当前曲目的歌词；下次播放会按 LyricPath 重新解析。</summary>
+        private void EvictLocalLyrics(Track track)
+        {
+            if (ReferenceEquals(track, CurrentTrack))
+                return;
+
+            track.Lyrics = Array.Empty<LyricLine>();
+            lock (_amllGate)
+            {
+                _amllApplied.Remove(track);
+                _amllTried.Remove(track);
+                _amllOriginalLyrics.Remove(track);
+            }
+        }
+
         private bool IsAmllApplied(Track track)
         {
             lock (_amllGate) return _amllApplied.Contains(track);
@@ -2084,9 +2139,19 @@ namespace MusicPlayer.ViewModels
                     {
                         // 记录覆盖前的歌词，关闭"优先 TTML"时据此恢复开启前状态。
                         if (!_amllOriginalLyrics.ContainsKey(track))
+                        {
                             _amllOriginalLyrics[track] = track.Lyrics;
+                            _amllOriginalOrder.Enqueue(track);
+                            while (_amllOriginalOrder.Count > AmllOriginalLyricsLimit)
+                            {
+                                var oldest = _amllOriginalOrder.Dequeue();
+                                if (!ReferenceEquals(oldest, CurrentTrack))
+                                    _amllOriginalLyrics.Remove(oldest);
+                            }
+                        }
                     }
                     track.Lyrics = lines;
+                    TouchLocalLyrics(track);
                     if (ReferenceEquals(CurrentTrack, track))
                     {
                         RebuildCurrentLyrics(lines);
@@ -2132,6 +2197,7 @@ namespace MusicPlayer.ViewModels
             {
                 restore = _amllOriginalLyrics.ToArray();
                 _amllOriginalLyrics.Clear();
+                _amllOriginalOrder.Clear();
                 _amllApplied.Clear();
                 // 清掉"已尝试"：重新开启时允许再次抓取（含此前未命中的曲目）。
                 _amllTried.Clear();
@@ -2157,10 +2223,10 @@ namespace MusicPlayer.ViewModels
         /// 只影响 CurrentLyrics / Interludes，不改 Track.Lyrics，避免系统媒体控件/标题歌词被污染。</summary>
         private void RebuildCurrentLyrics(IReadOnlyList<LyricLine> lines)
         {
-            CurrentLyrics.Clear();
             if (lines.Count == 0)
             {
                 Interludes = Array.Empty<LyricInterlude>();
+                CurrentLyrics.ReplaceAll(Array.Empty<LyricLine>());
                 return;
             }
 
@@ -2171,10 +2237,15 @@ namespace MusicPlayer.ViewModels
             // 间奏等待效果（上移 + 呼吸圆点）就会整体消失。
             Interludes = BuildInterludes(lines);
 
-            // 首行占位：播放开始前也让歌词区保持一行高度。
-            CurrentLyrics.Add(new LyricLine(TimeSpan.Zero, "......"));
-            foreach (var line in lines)
-                CurrentLyrics.Add(line);
+            // 一次性替换并只发一次 Reset：避免每行一次 CollectionChanged，
+            // 让 Skia 视图对每行都重建时间轴、复制整份歌词。
+            var display = new List<LyricLine>(lines.Count + 1)
+            {
+                // 首行占位：播放开始前也让歌词区保持一行高度。
+                new LyricLine(TimeSpan.Zero, "......")
+            };
+            display.AddRange(lines);
+            CurrentLyrics.ReplaceAll(display);
         }
 
         /// <summary>从逐字歌词计算"异常长"的间奏区间（索引对齐 CurrentLyrics，占位行 +1）。</summary>
@@ -2778,9 +2849,8 @@ namespace MusicPlayer.ViewModels
         /// <summary>把当前播放队列与当前曲目写入会话文件（关闭窗口时调用）。</summary>
         public void SaveSession()
         {
-            // 关窗时顺带持久化一次外观状态（含启动用的封面色）。
-            // 该值只在换歌时变化，没必要每次换歌都写盘。
-            SaveUiState();
+            // 关窗时立即把挂起的 UI 状态写盘，避免防抖计时器来不及触发。
+            FlushUiState();
             try
             {
                 var items = new List<SessionStore.TrackItem>();
@@ -2878,9 +2948,7 @@ namespace MusicPlayer.ViewModels
                 QueueSourceKey = state.QueueSourceKey;
                 _playback.SetQueue(queue, currentIndex);
                 await _playback.RestoreCurrentAsync(queue[currentIndex]).ConfigureAwait(true);
-                // 恢复出的队列是新建的 Track 实例（不在 Tracks 集合里），启动时的整库封面
-                // 加载覆盖不到它们，这里单独补一轮，否则播放列表弹窗一直是空白封面。
-                EnsureThumbnails(queue);
+                // 队列封面由播放列表弹窗中的行在 Loaded 时按需加载。
             }
             catch { /* 会话数据损坏时静默忽略 */ }
         }
@@ -2888,6 +2956,47 @@ namespace MusicPlayer.ViewModels
         /// <summary>持久化当前选中的音源与平台。</summary>
         private void SaveUiState()
         {
+            _uiStateDirty = true;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted)
+            {
+                WriteUiState();
+                return;
+            }
+            if (!dispatcher.CheckAccess())
+            {
+                dispatcher.BeginInvoke(new Action(SaveUiState));
+                return;
+            }
+
+            if (_uiSaveTimer == null)
+            {
+                _uiSaveTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(400)
+                };
+                _uiSaveTimer.Tick += (_, _) =>
+                {
+                    _uiSaveTimer!.Stop();
+                    WriteUiState();
+                };
+            }
+            _uiSaveTimer.Stop();
+            _uiSaveTimer.Start();
+        }
+
+        /// <summary>立即写出挂起的 UI 状态（关窗、切歌等需要确保落盘的时机）。</summary>
+        public void FlushUiState()
+        {
+            _uiSaveTimer?.Stop();
+            if (_uiStateDirty)
+                WriteUiState();
+        }
+
+        private void WriteUiState()
+        {
+            _uiStateDirty = false;
             try
             {
                 var state = new Dictionary<string, string?>

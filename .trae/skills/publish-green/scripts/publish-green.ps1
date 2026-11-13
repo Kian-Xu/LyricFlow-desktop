@@ -108,7 +108,7 @@ if ($langDirs.Count -gt 0) { Write-Host 'RESULT=LANG_PACKS_PRESENT'; exit 1 }
 
 # Native libraries must sit next to the exe because IncludeNativeLibrariesForSelfExtract
 # is false. Catch a publish that accidentally bundles them into the single-file exe.
-$requiredNative = @('libSkiaSharp.dll','WebView2Loader.dll','wpfgfx_cor3.dll')
+$requiredNative = @('libSkiaSharp.dll','wpfgfx_cor3.dll')
 $missingNative = @($requiredNative | Where-Object { -not (Test-Path (Join-Path $pub $_)) })
 if ($missingNative.Count -gt 0) {
     Write-Host ('RESULT=NATIVE_LIBS_MISSING names=' + ($missingNative -join ','))

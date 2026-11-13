@@ -43,7 +43,7 @@ namespace MusicPlayer.Services.Lx
                     ["type"] = "metadata"
                 });
                 await _runtime.ExecuteScriptAsync(code, infoJson).ConfigureAwait(false);
-                if (!_runtime.HasRequestHandler())
+                if (!await _runtime.HasRequestHandlerAsync().ConfigureAwait(false))
                     DiagLog.Log("Extensions", $"metadata 扩展未注册 lx.on('request')：{_entryPath}");
                 _loaded = true;
             }

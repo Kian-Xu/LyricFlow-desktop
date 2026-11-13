@@ -126,8 +126,6 @@ namespace MusicPlayer.Controls
         private readonly SKElement _skia;
         private bool _loopSubscribed;
         private TimeSpan _lastFrameTs = TimeSpan.Zero;
-        private TimeSpan _lastPaintTs = TimeSpan.Zero;
-        private const double MinPaintIntervalSeconds = 1.0 / 60.0;
         private bool _hasWordLyrics;
         private bool _hasInterludes;
         private double _curSeconds;
@@ -384,7 +382,6 @@ namespace MusicPlayer.Controls
                     _hasWordLyrics = true;
             }
             _hasInterludes = _interludes.Length > 0;
-            _lastPaintTs = TimeSpan.Zero;
 
             RebuildTiming();
             _layoutDirty = true;
@@ -510,7 +507,6 @@ namespace MusicPlayer.Controls
             if (_loopSubscribed) return;
             _loopSubscribed = true;
             _lastFrameTs = TimeSpan.Zero;
-            _lastPaintTs = TimeSpan.Zero;
             System.Windows.Media.CompositionTarget.Rendering += OnFrame;
         }
 
@@ -664,17 +660,13 @@ namespace MusicPlayer.Controls
                 || stylesMoving;
             _prevCur = cur;
 
-            // 高刷屏上 CompositionTarget 可能高于 60Hz；限制到 60fps，避免
-            // 对整幅 SKElement 做无意义的软件光栅化。强制重绘（换歌/换色等）不受限。
-            bool paintDue = _forceRedraw
-                || _lastPaintTs == TimeSpan.Zero
-                || (ts - _lastPaintTs).TotalSeconds >= MinPaintIntervalSeconds;
-            if (moved && paintDue)
+            // 不额外限制帧率：交给 WPF 的 CompositionTarget 按显示器/合成节奏驱动。
+            // moved 仍然保证暂停、滚动稳定、无词级动画时不产生无意义重绘。
+            if (moved)
             {
                 _prevScroll = _scrollOffset;
                 _prevLift = _liftValue;
                 _forceRedraw = false;
-                _lastPaintTs = ts;
                 _skia.InvalidateVisual();
             }
         }

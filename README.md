@@ -4,7 +4,7 @@ LyricFlow 音律画壁是一款面向 Windows 的桌面音乐播放器，基于 
 
 > **项目状态**：主程序可独立构建运行；动态壁纸模块因 Windows 桌面架构调整暂时从主工程剥离，代码完整保留在 [`WallpaperLab/`](WallpaperLab/)，重新接入步骤见 [`RECONNECT.md`](WallpaperLab/RECONNECT.md)。
 
-## 功能特性
+## 一、功能特性
 
 - **本地音乐库**：按文件夹导入，自动扫描歌曲、同名歌词与专辑元数据；支持歌单、专辑聚合、搜索、排序与插播。
 - **逐字歌词**：支持 TTML、LRCX 与增强 LRC 的词级时间轴，播放时按词渐变擦亮；支持间奏呼吸圆点、对唱合并行、译文副行、三档字重与全屏歌词。
@@ -13,19 +13,19 @@ LyricFlow 音律画壁是一款面向 Windows 的桌面音乐播放器，基于 
 - **外观**：浅色 / 深色主题、无边框卡片界面、纯色 / 封面染色 / 图片背景三种背景样式，内嵌阿里巴巴普惠体保证真实字重。
 - **绿色发布**：Release 配置下自包含、托管程序集单文件 + native DLL 同目录、压缩，目标 win-x64，无需安装程序。
 
-## 技术栈
+## 二、技术栈
 
 | 方面 | 实现 |
 | --- | --- |
 | 界面 | WPF（.NET 8，`net8.0-windows10.0.19041.0`） |
 | 播放 | `Windows.Media.Playback.MediaPlayer` + SMTC |
 | 歌词渲染 | SkiaSharp 自绘（[`SkiaLyricsView.cs`](MusicPlayer/Controls/SkiaLyricsView.cs)） |
-| 在线音源 | Jint 执行 JS 脚本，兼容 LX Music 协议 |
+| 脚本 | Jint 执行 JS 脚本，兼容 LX Music 协议 |
 | 扩展 | JSON manifest + JS 入口（搜索 / 元数据） |
 | 打包 | `dotnet publish` 托管程序集单文件、自包含，native DLL 同目录 |
 | 字体 | 阿里巴巴普惠体 Regular / Bold / Heavy（内嵌） |
 
-## 目录结构
+## 三、目录结构
 
 ```text
 LyricFlowApp/
@@ -47,13 +47,13 @@ LyricFlowApp/
 └─ musicPlayer.sln
 ```
 
-## 环境要求
+## 四、环境要求
 
 - Windows 10 19041+ 或 Windows 11（x64）
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（开发 / 构建）
 - Visual Studio 2022（“.NET 桌面开发”工作负载）或 VS Code + C# 扩展（可选）
 
-## 构建与运行
+## 五、构建与运行
 
 ```powershell
 # 在仓库根目录
@@ -65,18 +65,18 @@ Debug 产物位于 `MusicPlayer\bin\Debug\net8.0-windows10.0.19041.0\MusicPlayer
 
 首次启动会显示用户协议，需等待 10 秒并滚动到底部后才能确认。之后通过「设置 → 音乐库 → 添加文件夹」导入本地音乐；歌词文件放在歌曲同目录、与歌曲同名即可（`.ttml` / `.lrcx` / `.lrc`）。
 
-## Windows 安全提示（未签名程序）
+## 六、Windows 安全提示
 
-本项目的 exe 没有购买 Windows 代码签名证书，首次运行时系统可能提示「Windows 已保护你的电脑」「未知发布者」或「未验证的开发者」。这是未签名程序的常规安全提示，不代表检测到了恶意行为。
+首次运行时系统可能提示「Windows 已保护你的电脑」「未知发布者」或「未验证的开发者」。这是未签名程序的常规安全提示，不代表检测到了恶意行为。
 
 确认文件来自本仓库或可信渠道后，可以继续运行：
 
 - SmartScreen 提示：点击「更多信息」→「仍要运行」。
 - 用户账户控制（UAC）提示「未知发布者」：点击「是」。
 
-本软件不包含恶意攻击系统的代码，也不会故意破坏系统或用户文件；仍建议只运行可信来源的发布包，并在有条件时为 exe 添加代码签名。
+本软件不包含恶意攻击系统的代码，也不会故意破坏系统或用户文件；仍建议只运行可信来源的发布包，往后开发者会为其添加代码签名证书。
 
-## 打包绿色版
+## 七、打包绿色版
 
 打包脚本会清理 `bin`/`obj`、以 Release 配置发布（托管程序集单文件，native DLL 随 exe 放在同目录）、校验产物布局与版本号，并启动一次冒烟测试：
 
@@ -99,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 
 > 版本号以 [`MusicPlayer.csproj`](MusicPlayer/MusicPlayer.csproj) 中的 `<Version>` 为准；不传 `-Version` 时使用该默认值。
 
-## 数据目录
+## 八、数据目录
 
 程序不向安装目录写数据，设置与缓存均保存在当前用户目录：
 
@@ -110,7 +110,7 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 
 备份或迁移时复制上述两个目录即可；删除它们相当于恢复初始状态（已导入的音乐文件不会被删除）。
 
-## 扩展示例
+## 九、扩展示例
 
 [`samples/extensions/`](samples/extensions/) 下提供三个默认禁用的示例：
 
@@ -122,7 +122,9 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 
 将示例目录复制到 `%LocalAppData%\MusicPlayer\extensions\`，按需修改 `manifest.json` 并设置 `"enabled": true`，再在「设置 → 自定义源」中重新加载扩展。示例仅演示接口约定，第三方平台的可用性会随时变化，需自行验证与维护。
 
-## 工具
+这些示例的接口/协议设计参考 **LX Music Desktop**（Apache-2.0），代码为面向 LyricFlow 的独立重写；来源、许可与平台说明见 [samples/extensions/README.md](samples/extensions/README.md)。
+
+## 十、工具
 
 ### TtmlFetcher
 
@@ -136,22 +138,22 @@ dotnet run --project Tools/TtmlFetcher/TtmlFetcher.csproj -- 晴天 -a 周杰伦
 
 直接用浏览器打开 `Tools/LRC tool/LRCX-tool.html`，用于制作和校对 LRCX 逐字歌词；同目录的 `demo.lrcx` 为格式示例。
 
-## 动态壁纸
+## 十一、动态壁纸
 
 动态壁纸功能因 Windows 桌面架构调整暂时从主程序剥离，相关代码、壁纸包与剥离前快照保存在 [`WallpaperLab/`](WallpaperLab/)，当前不参与编译。重新接入的步骤见 [`WallpaperLab/RECONNECT.md`](WallpaperLab/RECONNECT.md)。
 
-## 文档
+## 十二、使用文档
 
 - [LyricFlow 使用文档](LyricFlow使用文档.md)：功能说明、快捷键、设置项与常见问题。
 
-## 说明与免责声明
+## 十三、说明与免责声明
 
 - 本仓库不内置音源或曲库；`Tools/LRC tool/demo.lrcx` 中的少量歌词仅用于格式演示。
 - 程序不提供音乐音源或曲库检索服务；在线播放能力依赖用户自行提供的脚本 / 扩展，其来源、合法性与使用后果由用户自行负责。
 - 请支持正版音乐，仅在个人合法范围内使用相关功能。
 
-## 许可证
+## 十四、许可证
 
-本项目采用 **GNU Affero General Public License v3.0（AGPL-3.0）**，完整许可证文本见 [LICENSE.txt](LICENSE.txt)。
+本项目采用 **Apache License 2.0**，完整许可证文本见 [LICENSE.txt](LICENSE.txt)。
 
-AGPL-3.0 是强 copyleft 许可证；分发修改版或通过网络向用户提供服务时，需按许可证要求提供 Corresponding Source。具体权利义务以 [LICENSE.txt](LICENSE.txt) 原文为准。
+`samples/extensions` 中的示例扩展为接口/协议移植后的独立重写，其接口设计参考 **LX Music Desktop**（Apache-2.0）；来源与许可声明见 [samples/extensions/README.md](samples/extensions/README.md)。具体权利义务以 [LICENSE.txt](LICENSE.txt) 原文为准。

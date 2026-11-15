@@ -1,3 +1,19 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Source & license notice
+ * This example ports the platform interface/protocol design from
+ * LX Music Desktop (https://github.com/lyswhut/lx-music-desktop).
+ * The implementation below is an independent rewrite for LyricFlow's
+ * extension API; no upstream source file is copied verbatim.
+ *
+ * LX Music Desktop is licensed under the Apache License, Version 2.0.
+ * This example is distributed under the Apache License, Version 2.0;
+ * see the repository LICENSE.txt for the full license text.
+ * LX Music Desktop and its authors are not affiliated with LyricFlow and
+ * do not endorse this example.
+ */
+
 // 示例元数据扩展：为 wy / tx / kw / kg 提供歌词，为 wy / tx 提供封面。
 // 说明：
 //   1. 本文件不随主程序分发，需用户自行放入 %LocalAppData%\MusicPlayer\extensions\ 下才会生效。

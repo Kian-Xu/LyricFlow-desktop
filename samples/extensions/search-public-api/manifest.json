@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Source & license: platform interface/protocol ported from LX Music Desktop
+// (https://github.com/lyswhut/lx-music-desktop), independently rewritten.
+// Apache-2.0; see repository LICENSE.txt. No affiliation/endorsement.
 {
   "id": "search-public-api",
   "name": "公开平台搜索（示例）",

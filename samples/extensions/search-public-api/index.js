@@ -1,3 +1,19 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Source & license notice
+ * This example ports the platform interface/protocol design from
+ * LX Music Desktop (https://github.com/lyswhut/lx-music-desktop).
+ * The implementation below is an independent rewrite for LyricFlow's
+ * extension API; no upstream source file is copied verbatim.
+ *
+ * LX Music Desktop is licensed under the Apache License, Version 2.0.
+ * This example is distributed under the Apache License, Version 2.0;
+ * see the repository LICENSE.txt for the full license text.
+ * LX Music Desktop and its authors are not affiliated with LyricFlow and
+ * do not endorse this example.
+ */
+
 // 多平台聚合搜索扩展：为「网络音乐」关键词搜索提供数据。
 // 契约：lx.on('request', handler)，handler 收到 { source, action, info }；
 //   action = 'search' 时，info = { sourceKey, keyword, page, limit }

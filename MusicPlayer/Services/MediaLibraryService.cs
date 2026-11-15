@@ -263,6 +263,116 @@ namespace MusicPlayer.Services
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<BitmapImage?>> CoverLoads =
             new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>诊断用：静态表里仍被记住的封面解码任务数（成功项不会移除，见 MemDiag）。</summary>
+        internal static int TrackedCoverLoads => CoverLoads.Count;
+
+        /// <summary>静态表容量上限：超过后按"最早完成"淘汰。表只用于同一路径的并发/跨实例复用，
+        /// 长期保留没有意义（Track.Thumbnail 自己持有位图）。</summary>
+        private const int MaxTrackedCovers = 256;
+        private static readonly System.Collections.Concurrent.ConcurrentQueue<string> CoverLoadOrder = new();
+
+        /// <summary>淘汰过旧的解码任务记录。实测滚完 405 首后这张表涨到 120+ 且永不回落，
+        /// 曲库更大时会一直累积（MemDiag 的 loads 字段）。</summary>
+        private static void TrimCoverLoads(string currentKey)
+        {
+            try
+            {
+                CoverLoadOrder.Enqueue(currentKey);
+                while (CoverLoads.Count > MaxTrackedCovers && CoverLoadOrder.TryDequeue(out var oldKey))
+                {
+                    if (string.Equals(oldKey, currentKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    CoverLoads.TryRemove(oldKey, out _);
+                }
+            }
+            catch { /* 淘汰失败不影响封面显示 */ }
+        }
+
+        // ================= 曲库缩略图预算 =================
+        // 实测：405 首的曲库滚一遍会加载 320 张 240px 封面（70.7MB），而且再也不释放；
+        // 曲库越大涨得越多（1000 首 ≈ 200MB）。这里给一个与曲库规模无关的上限，
+        // 从最久未用的一张开始淘汰，只把 Track 上的引用置空（位图随后被 GC 回收），
+        // 列表行再次可见时由 Loaded / DataContextChanged 自动重新请求。
+
+        /// <summary>总预算：240px 一张约 0.22MB，32MB ≈ 145 张（约 7 屏）。</summary>
+        private const long ThumbBytesBudget = 32L * 1024 * 1024;
+
+        private sealed class ThumbEntry
+        {
+            public BitmapImage Bmp = null!;
+            public List<Track> Owners = null!;
+            public long Bytes;
+        }
+
+        private static readonly object _thumbGate = new();
+        private static readonly LinkedList<ThumbEntry> _thumbLru = new();
+        private static long _thumbBytes;
+
+        /// <summary>当前播放曲目（MainViewModel 在 UI 线程写入），它的封面永不淘汰。</summary>
+        internal static volatile Track? CurrentTrackForThumbBudget;
+
+        /// <summary>登记一份刚写回 Track 的封面，并按字节预算淘汰最旧的。共享位图只算一次。</summary>
+        private static void RegisterThumb(BitmapImage bmp, List<Track> owners)
+        {
+            try
+            {
+                long bytes = (long)bmp.PixelWidth * bmp.PixelHeight * 4;
+                List<(Track track, BitmapImage bmp)>? victims = null;
+
+                lock (_thumbGate)
+                {
+                    _thumbLru.AddLast(new ThumbEntry { Bmp = bmp, Owners = owners, Bytes = bytes });
+                    _thumbBytes += bytes;
+
+                    // 至少保留一张；guard 防止"全部受保护"时死循环
+                    int guard = _thumbLru.Count * 2 + 8;
+                    while (_thumbBytes > ThumbBytesBudget && _thumbLru.Count > 1 && guard-- > 0)
+                    {
+                        var entry = _thumbLru.First!.Value;
+                        if (IsProtected(entry))
+                        {
+                            // 当前播放曲目的封面不淘汰：挪到队尾，继续看下一张
+                            _thumbLru.RemoveFirst();
+                            _thumbLru.AddLast(entry);
+                            continue;
+                        }
+                        _thumbLru.RemoveFirst();
+                        _thumbBytes -= entry.Bytes;
+                        victims ??= new List<(Track, BitmapImage)>();
+                        foreach (var t in entry.Owners) victims.Add((t, entry.Bmp));
+                    }
+                }
+
+                if (victims != null) ClearThumbnails(victims);
+            }
+            catch { /* 预算失败不影响封面显示 */ }
+        }
+
+        private static bool IsProtected(ThumbEntry entry)
+        {
+            var cur = CurrentTrackForThumbBudget;
+            if (cur == null) return false;
+            foreach (var t in entry.Owners) if (ReferenceEquals(t, cur)) return true;
+            return false;
+        }
+
+        /// <summary>在 UI 线程清空被淘汰曲目的封面引用（Track 的属性通知必须回到 UI 线程）。</summary>
+        private static void ClearThumbnails(List<(Track track, BitmapImage bmp)> victims)
+        {
+            void Clear()
+            {
+                foreach (var (track, bmp) in victims)
+                {
+                    // 期间可能已被重新加载成别的位图：只清掉我们淘汰的那一张
+                    if (ReferenceEquals(track.Thumbnail, bmp)) track.Thumbnail = null;
+                    if (ReferenceEquals(track.ThumbnailLarge, bmp)) track.ThumbnailLarge = null;
+                }
+            }
+
+            var app = System.Windows.Application.Current;
+            if (app == null || app.Dispatcher.CheckAccess()) Clear();
+            else app.Dispatcher.BeginInvoke(new Action(Clear), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
         /// <summary>
         /// Loads a small cover-art thumbnail for each track in the background.
         /// 一次提取同时填充 <see cref="Track.Thumbnail"/>（列表）与
@@ -294,7 +404,7 @@ namespace MusicPlayer.Services
             foreach (var g in groups.Values)
                 tasks.Add(LoadAndShareAsync(g, size));
             foreach (var t in singles)
-                tasks.Add(LoadOneThumbnailAsync(t, size));
+                tasks.Add(LoadAndShareAsync(new List<Track>(1) { t }, size));
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
@@ -332,18 +442,24 @@ namespace MusicPlayer.Services
             var bmp = await LoadOneThumbnailAsync(group[0], size).ConfigureAwait(false);
             if (bmp != null)
             {
+                var owners = new List<Track>(group.Count) { group[0] };
                 foreach (var t in group.Skip(1))
                 {
                     AssignThumbnail(t, bmp);
+                    owners.Add(t);
                 }
+                RegisterThumb(bmp, owners);
                 return;
             }
 
             // 组首的封面已在别的加载路径上进行中（如扫描内的提前加载），本次拿不到位图。
             // 其余曲目各自去加载（LoadOneThumbnailAsync 内部已按路径去重），
             // 避免共享键失效后这些曲目的封面永远为空。
-            await Task.WhenAll(group.Skip(1).Select(t => LoadOneThumbnailAsync(t, size)))
+            var rest = await Task.WhenAll(
+                group.Skip(1).Select(async t => (track: t, bmp: await LoadOneThumbnailAsync(t, size).ConfigureAwait(false))))
                 .ConfigureAwait(false);
+            foreach (var (track, art) in rest)
+                if (art != null) RegisterThumb(art, new List<Track>(1) { track });
         }
 
         /// <summary>共享键：同目录 + 同专辑名视为同一专辑；未知专辑（空名）不合并。</summary>
@@ -377,6 +493,7 @@ namespace MusicPlayer.Services
             {
                 // 每个实例各自写回（Track.Thumbnail 是实例字段）
                 AssignThumbnail(track, bmp);
+                TrimCoverLoads(track.Path);
                 return bmp;
             }
 
@@ -396,18 +513,33 @@ namespace MusicPlayer.Services
                 await SmallGate.WaitAsync().ConfigureAwait(false);
                 try
                 {
+                    // 0) 磁盘缩略图缓存（200px JPEG ≈ 15KB）：命中就完全跳过 ID3 解析与整图解码。
+                    //    实测滚动曲库时这部分占了大头（每张封面数 MB 的分配）。
+                    var cachedBytes = ThumbCache.TryRead(track.Path);
+                    if (cachedBytes != null)
+                    {
+                        var cachedBmp = BitmapFromBytes(cachedBytes, 0); // 0 = 按原尺寸解码，避免放大
+                        if (cachedBmp != null) return cachedBmp;
+                    }
+
                     // 优先纯托管提取内嵌封面（速度快、内存可控，绕开 Shell 缩略图管线）
                     // 统一解码到 240px：列表 40px、专辑卡片 144px、播放栏 84px 均足够清晰
                     var artBytes = EmbeddedArtReader.TryReadArt(track.Path);
                     if (artBytes != null)
                     {
                         var embedded = BitmapFromBytes(artBytes, 240);
-                        if (embedded != null) return embedded;
+                        if (embedded != null)
+                        {
+                            ThumbCache.Save(track.Path, embedded);
+                            return embedded;
+                        }
                     }
 
                     // 回退：WinRT Shell 缩略图（WMA 等无法解析内嵌标签的格式）
                     var file = await GetOrCreateStorageFileAsync(track).ConfigureAwait(false);
-                    return await LoadSmallThumbnailAsync(file, size).ConfigureAwait(false);
+                    var viaShell = await LoadSmallThumbnailAsync(file, size).ConfigureAwait(false);
+                    if (viaShell != null) ThumbCache.Save(track.Path, viaShell);
+                    return viaShell;
                 }
                 finally
                 {
@@ -425,7 +557,8 @@ namespace MusicPlayer.Services
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = decodeWidth;
+                // decodeWidth <= 0：按图片原始尺寸解码（用于已经是 200px 的磁盘缩略图，避免放大）
+                if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
                 using (var ms = new MemoryStream(bytes))
                 {
                     bmp.StreamSource = ms;

@@ -85,7 +85,12 @@ namespace MusicPlayer.Models
         /// 渲染层在原文下方显示一行较小的次级文字，不影响逐字擦除。</summary>
         public string? Translation { get; }
 
+        /// <summary>和声（背景人声）译文。与主唱译文分开保存，渲染时另起一行。</summary>
+        public string? BackgroundTranslation { get; }
+
         public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+
+        public bool HasBackgroundTranslation => !string.IsNullOrWhiteSpace(BackgroundTranslation);
 
         /// <summary>对唱角色（TTML ttm:agent 的 id）。用于判定对唱行（见 IsDuetSecondary），
         /// 预留给后续"按角色分左右/分色"的对唱样式。</summary>
@@ -125,12 +130,14 @@ namespace MusicPlayer.Models
         }
 
         public LyricLine(TimeSpan time, string text, IReadOnlyList<LyricWordSegment>? segments,
-            string? translation, string? agent = null, IReadOnlyList<LyricWordSegment>? backgroundSegments = null)
+            string? translation, string? agent = null, IReadOnlyList<LyricWordSegment>? backgroundSegments = null,
+            string? backgroundTranslation = null)
             : this(time, text)
         {
             Segments = segments;
             BackgroundSegments = backgroundSegments;
             Translation = string.IsNullOrWhiteSpace(translation) ? null : translation;
+            BackgroundTranslation = string.IsNullOrWhiteSpace(backgroundTranslation) ? null : backgroundTranslation;
             Agent = agent;
         }
 

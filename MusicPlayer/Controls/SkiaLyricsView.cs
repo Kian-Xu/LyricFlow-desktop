@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -8,6 +9,7 @@ using MusicPlayer.Models;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
 using SkiaSharp.Views.WPF;
+using Windows.Data.Text;
 
 namespace MusicPlayer.Controls
 {
@@ -31,8 +33,27 @@ namespace MusicPlayer.Controls
         private const double MaxBlurRadius = 13;        // 模糊半径上限
         private const int ActiveRange = 8;              // 逐帧样式窗口（±8 行）
         private const int WordRange = 4;                // 逐字动画窗口（±4 行）
-        private const double WordLiftPixels = 3;        // 词级微升高度（向上）
-        private const double WordLiftRamp = 1.0;        // 微升推进时长
+        private const double WordLiftPixels = 3;        // 普通词微升高度
+        private const double WordLiftRamp = 1.0;        // 普通词微升推进时长
+        private const float EmphasisPadPixels = 6f;     // 强调词的缩放/上浮/辉光额外留白
+        // ===== AMLL 风格强调辉光（颜色改为歌曲强调色） =====
+        private const double EmphasisMinSeconds = 1.3;  // 中日文多字词时长阈值
+        private const double EmphasisCjkSingleMinSeconds = 1.3; // 中日文单字时长阈值
+        private const double EmphasisEnglishMinSeconds = 1.3; // 英文单词时长阈值
+        private const int EmphasisEnglishMinChars = 2;  // 英文 trim 后字符数下限
+        private const int EmphasisEnglishMaxChars = 9;  // 英文 trim 后字符数上限（beautiful 等 9 字母词可触发）
+        private const int EmphasisCjkMaxChars = 4;      // 中日文多字词上限：只接受 2~4 字
+        private const float EmphasisStaggerDivisor = 2.5f; // 逐字符 delay = du / 2.5 / N * i
+        private const float EmphasisFloatEm = 0.05f;   // 每个字符的上浮基准（背景行翻倍）
+        private const float EmphasisFloatFactor = 1.4f; // 上浮动画时长 = 1.4 * du
+        private const float EmphasisScaleFactor = 0.10f; // 强调缩放：1 + transX * 0.10 * amount
+        private const float EmphasisOffsetXFactor = 0.03f;
+        private const float EmphasisOffsetYFactor = 0.025f;
+        private const float EmphasisMaxAmount = 1.2f;
+        private const float EmphasisMaxBlur = 0.8f;
+        private const float EmphasisMinAmount = 0.40f; // 1s 左右也保留明显的强调幅度
+        private const float EmphasisMinBlur = 0.60f;   // 1s 左右也保留可见的强调色辉光
+        private const float EmphasisMaxShadowEm = 0.3f; // text-shadow blur 上限
         private const double InterludeHoldSeconds = 1.0;
         private const double InterludeMoveSeconds = 0.35;
         private const double InterludeSettleSeconds = 0.45;
@@ -83,12 +104,29 @@ namespace MusicPlayer.Controls
         private static readonly Dictionary<int, SKTypeface?> _fallbackTypefaces = new();
 
         // ===================== 布局缓存 =====================
+        private sealed class GlyphBox
+        {
+            public string Text = "";
+            public float X, Width;  // 相对词原点
+            public SKPath[] Paths = Array.Empty<SKPath>();
+            public bool PathFailed;
+        }
+
         private sealed class WordBox
         {
             public int SegIndex;
             public string Text = "";
             public float X, Y;      // 相对行内容区原点（已含行对齐）
             public float Width;
+            public bool IsEmphasis; // 强调词：逐字符辉光/缩放/上浮
+            public bool IsLastWord; // 行内最后一个非空白词，AMLL 会额外加强
+            public float EmpAmount, EmpBlur, EmpDuration, EmpAnchorCount;
+            public int EmpCharOffset;       // 单词被拆成多个 segment 时，在整词中的字符偏移
+            public float EmpStart;          // 整词起点（而不是当前 segment 起点）
+            public float EmpVisualEnd;      // 整词强调动画结束时刻
+            public SKPath[] Paths = Array.Empty<SKPath>();
+            public bool PathFailed;
+            public readonly List<GlyphBox> Glyphs = new();
         }
 
         private sealed class LineLayout
@@ -123,6 +161,7 @@ namespace MusicPlayer.Controls
         private bool _layoutDirty = true;
 
         // ===================== 动画状态 =====================
+        private static readonly WordsSegmenter? CjkWordSegmenter = CreateCjkWordSegmenter();
         private readonly SKElement _skia;
         private bool _loopSubscribed;
         private TimeSpan _lastFrameTs = TimeSpan.Zero;
@@ -164,6 +203,8 @@ namespace MusicPlayer.Controls
         // 重绘判定
         private double _prevScroll = double.NaN, _prevLift = double.NaN;
         private double _prevCur = double.NaN;
+        private double _prevPlayLine = double.NaN;
+        private bool _prevPlaying;
         private bool _forceRedraw = true;
 
         // ===================== 字体缓存（显式 SKFont） =====================
@@ -187,7 +228,7 @@ namespace MusicPlayer.Controls
 
         // ===================== 静态行位图缓存 =====================
         // 非活跃行原先每帧 SaveLayer(整幅画布) + 高斯模糊（软件渲染下极贵）。
-        // 现在静态行（无逐字擦除/微升进行中）按"行+布局代次+配色代次+内容指纹+量化sigma"
+        // 现在静态行（无逐字高亮/逐字符微升进行中）按"行+布局代次+配色代次+内容指纹+量化sigma"
         // 栅格化一次（含模糊），之后每帧仅按浮点坐标 blit（线性采样 → 亚像素平滑滚动），
         // 行透明度在 blit 时经画笔 alpha 施加。栅格化复用 DrawLine，因此文本同样走
         // SKPath，实时绘制与缓存内容使用同一套亚像素字形轮廓。
@@ -211,12 +252,28 @@ namespace MusicPlayer.Controls
         private int _layoutGen, _colorGen;
         private float _renderScale = -1;
         private long _frameCounter;
-        private const int MaxLineImages = 64;
-        private const long MaxLineImageBytes = 96L * 1024 * 1024;
+        // 预算实测：一首歌滚动一遍最多缓存 64 张行位图（约 10MB），但可视区只有 ±8 行，
+        // 64 张几乎全是"往回滚"才可能用到的。24 张（约 4MB）足够覆盖前后各一首的浏览，
+        // 缓存 96MB 的旧上限在长会话里会直接抬高进程峰值。
+        private const int MaxLineImages = 24;
+        private const long MaxLineImageBytes = 32L * 1024 * 1024;
         private const byte SigmaStableFrames = 6; // 模糊档位稳定约 100ms 后才写缓存
         // 实时模糊画笔/滤镜按量化档位复用，避免过渡期每帧每行新建
         private readonly Dictionary<int, SKPaint> _liveBlurPaints = new();
         private readonly Dictionary<int, SKImageFilter> _liveBlurFilters = new();
+        private readonly Dictionary<int, SKImageFilter> _glowImageFilters = new();
+
+        private sealed class GlowGlyphEntry
+        {
+            public SKImage Image = null!;
+            public SKRect Dest;
+            public long LastUse;
+        }
+
+        // 强调辉光的模糊结果按字形缓存；每帧只做图像缩放/alpha 合成，不再重复 SaveLayer+模糊。
+        private readonly Dictionary<(SKFont Font, string Text, int SigmaQ, uint Color), GlowGlyphEntry> _glowGlyphs = new();
+        private const int MaxGlowGlyphEntries = 192;
+        private readonly SKPaint _glowGlyphPaint = new() { IsAntialias = true };
 
         // ===================== 文本矢量路径缓存（垂直亚像素） =====================
         // DrawText 的字形缓存只支持水平亚像素定位，基线 Y 会被取整到设备像素，
@@ -232,7 +289,9 @@ namespace MusicPlayer.Controls
         }
 
         private readonly Dictionary<(SKFont Font, string Text), TextPathEntry> _textPaths = new();
-        private const int MaxTextPathEntries = 2048;
+        // 实测连切 29 首后路径缓存涨到 1338 条且只增不减（只在 Unloaded 清空），
+        // 每条 SKPath 都占用原生内存。512 条足以覆盖跨歌曲复用的常见词。
+        private const int MaxTextPathEntries = 512;
 
         /// <summary>取一段文本的路径（词/行局部坐标，基线 y=0）。返回 false 时调用方回退 DrawText。</summary>
         private bool TryGetTextPaths(SKFont font, string text, out SKPath[] paths)
@@ -341,6 +400,137 @@ namespace MusicPlayer.Controls
             _textPaths.Clear();
         }
 
+        /// <summary>按量化 sigma 复用强调色阴影层的模糊 ImageFilter。</summary>
+        private SKImageFilter GetGlowImageFilter(float sigma)
+        {
+            int q = Math.Max(1, (int)Math.Round(sigma * 4)); // 0.25px 档
+            if (_glowImageFilters.TryGetValue(q, out var cached)) return cached;
+
+            if (_glowImageFilters.Count >= 8)
+            {
+                int oldest = -1;
+                foreach (int k in _glowImageFilters.Keys) { oldest = k; break; }
+                if (oldest >= 0)
+                {
+                    _glowImageFilters.Remove(oldest, out var old);
+                    old?.Dispose();
+                }
+            }
+
+            var filter = SKImageFilter.CreateBlur(q / 4f, q / 4f);
+            _glowImageFilters[q] = filter;
+            return filter;
+        }
+
+        private void ClearGlowImageFilters()
+        {
+            foreach (var f in _glowImageFilters.Values) f.Dispose();
+            _glowImageFilters.Clear();
+        }
+
+        private static uint ColorKey(SKColor c) =>
+            ((uint)c.Alpha << 24) | ((uint)c.Red << 16) | ((uint)c.Green << 8) | c.Blue;
+
+        private GlowGlyphEntry? GetGlowGlyph(SKFont font, GlyphBox g, float sigma)
+        {
+            if (g.PathFailed || g.Paths.Length == 0) return null;
+
+            int sigmaQ = Math.Max(1, (int)Math.Round(sigma * 4));
+            var key = (font, g.Text, sigmaQ, ColorKey(_accent));
+            if (_glowGlyphs.TryGetValue(key, out var hit))
+            {
+                hit.LastUse = _frameCounter;
+                return hit;
+            }
+
+            SKRect bounds = SKRect.Empty;
+            bool has = false;
+            foreach (var p in g.Paths)
+            {
+                var b = p.Bounds;
+                if (b.Width <= 0.01f && b.Height <= 0.01f) continue;
+                bounds = has ? SKRect.Union(bounds, b) : b;
+                has = true;
+            }
+            if (!has) return null;
+
+            float pad = sigma * 3f + 2f;
+            var dest = new SKRect(bounds.Left - pad, bounds.Top - pad,
+                bounds.Right + pad, bounds.Bottom + pad);
+            int w = Math.Max(1, (int)Math.Ceiling(dest.Width));
+            int h = Math.Max(1, (int)Math.Ceiling(dest.Height));
+            if (w > 2048 || h > 2048) return null;
+
+            using var surface = SKSurface.Create(new SKImageInfo(w, h,
+                SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface == null) return null;
+
+            var c = surface.Canvas;
+            c.Clear(SKColors.Transparent);
+            c.Translate(-dest.Left, -dest.Top);
+            using var paint = new SKPaint
+            {
+                IsAntialias = true,
+                Color = _accent,
+                ImageFilter = GetGlowImageFilter(sigma),
+            };
+            foreach (var p in g.Paths) c.DrawPath(p, paint);
+
+            var image = surface.Snapshot();
+            if (image == null) return null;
+
+            if (_glowGlyphs.Count >= MaxGlowGlyphEntries)
+            {
+                (SKFont Font, string Text, int SigmaQ, uint Color) oldestKey = default;
+                long oldestUse = long.MaxValue;
+                bool found = false;
+                foreach (var kv in _glowGlyphs)
+                {
+                    if (!found || kv.Value.LastUse < oldestUse)
+                    {
+                        oldestKey = kv.Key;
+                        oldestUse = kv.Value.LastUse;
+                        found = true;
+                    }
+                }
+                if (found)
+                {
+                    var old = _glowGlyphs[oldestKey];
+                    old.Image.Dispose();
+                    _glowGlyphs.Remove(oldestKey);
+                }
+            }
+
+            var entry = new GlowGlyphEntry { Image = image, Dest = dest, LastUse = _frameCounter };
+            _glowGlyphs[key] = entry;
+            return entry;
+        }
+
+        private void DrawGlowGlyph(SKCanvas canvas, SKFont font, GlyphBox g, EmphasisMotion m,
+            float sigma, float strength, byte alpha, float maxGlow)
+        {
+            int a = (int)(alpha * maxGlow * strength);
+            if (a <= 0) return;
+
+            var entry = GetGlowGlyph(font, g, sigma);
+            if (entry == null) return;
+
+            _glowGlyphPaint.Shader = null;
+            _glowGlyphPaint.MaskFilter = null;
+            _glowGlyphPaint.Color = new SKColor(255, 255, 255, (byte)Math.Clamp(a, 0, 255));
+
+            canvas.Save();
+            ApplyEmphasisMotion(canvas, g, m, font.Size);
+            canvas.DrawImage(entry.Image, entry.Dest, _blitSampling, _glowGlyphPaint);
+            canvas.Restore();
+        }
+
+        private void ClearGlowGlyphCache()
+        {
+            foreach (var e in _glowGlyphs.Values) e.Image.Dispose();
+            _glowGlyphs.Clear();
+        }
+
         // ===================== 构造 =====================
         public SkiaLyricsView()
         {
@@ -365,10 +555,22 @@ namespace MusicPlayer.Controls
             PreviewMouseWheel += OnMouseWheel;
             MouseEnter += (_, _) => { _hovering = true; _forceRedraw = true; };
             MouseLeave += (_, _) => { _hovering = false; _forceRedraw = true; };
-            Unloaded += (_, _) => ClearTextPathCache();
+            Unloaded += (_, _) =>
+            {
+                DisposeLayoutPaths(_layouts);
+                _layouts = Array.Empty<LineLayout>();
+                _layoutDirty = true;
+                ClearTextPathCache();
+                ClearGlowImageFilters();
+                ClearGlowGlyphCache();
+            };
         }
 
         // ===================== 对外 API =====================
+        /// <summary>诊断用：当前缓存规模（行位图张数/字节、辉光字形数、文本路径数）。UI 线程读取。</summary>
+        internal (int Lines, long Bytes, int Glow, int Paths) CacheStats =>
+            (_lineImages.Count, _lineImageBytes, _glowGlyphs.Count, _textPaths.Count);
+
         public void SetLyrics(IReadOnlyList<LyricLine>? lines, IReadOnlyList<LyricInterlude>? interludes)
         {
             _lines = lines == null ? Array.Empty<LyricLine>() : new List<LyricLine>(lines).ToArray();
@@ -647,18 +849,29 @@ namespace MusicPlayer.Controls
 
             // ---- 重绘判定 ----
             // 播放位置跳变（暂停中 seek）同样需要重绘：擦除/微升由时间推导。
-            // 没有词级数据时不再因为 _playing 强制每帧重绘：滚动/换行由偏移差触发，
-            // 大幅减少普通 LRC 在播放期间的无效全量绘制。
+            // 不再因为"有词级歌词"就每帧重绘：只有邻近行确实有词在变化时才重绘。
             bool interludeAnimating = _playing && _hasInterludes && interlude != null;
+            double prevCur = _prevCur;
+            bool liveWords = HasLiveWordAnimation(prevCur, cur);
+            bool playLineChanged = double.IsNaN(_prevPlayLine) ||
+                                   Math.Abs(_playLine - _prevPlayLine) > 0.0005;
+            bool playingChanged = _playing != _prevPlaying;
+            double timeDelta = Math.Abs(cur - prevCur);
+            // 正常播放的时间推进不算跳变；只有暂停时 seek 或明显时间跳跃才强制重绘。
+            bool timeJump = (!_playing && timeDelta > 0.0005) || timeDelta > 0.12;
             bool moved = _forceRedraw
-                || (_playing && _hasWordLyrics)
+                || liveWords
+                || playLineChanged
+                || playingChanged
+                || timeJump
                 || interludeAnimating
                 || double.IsNaN(_prevScroll)
-                || Math.Abs(cur - _prevCur) > 0.0005
                 || Math.Abs(_scrollOffset - _prevScroll) > 0.01
                 || Math.Abs(_liftValue - _prevLift) > 0.01
                 || stylesMoving;
             _prevCur = cur;
+            _prevPlayLine = _playLine;
+            _prevPlaying = _playing;
 
             // 不额外限制帧率：交给 WPF 的 CompositionTarget 按显示器/合成节奏驱动。
             // moved 仍然保证暂停、滚动稳定、无词级动画时不产生无意义重绘。
@@ -669,6 +882,57 @@ namespace MusicPlayer.Controls
                 _forceRedraw = false;
                 _skia.InvalidateVisual();
             }
+        }
+
+        /// <summary>邻近行是否有词正在擦除/微升/强调，或刚刚进入开始时刻。
+        /// WPF 的 Rendering 仍按显示器节奏回调，但内容不变时不再触发整屏重绘。</summary>
+        private bool HasLiveWordAnimation(double prev, double cur)
+        {
+            if (!_hasWordLyrics || _layouts.Length == 0) return false;
+            if (double.IsNaN(prev) || double.IsNaN(cur)) return true;
+
+            int center = (int)Math.Floor(_playLine);
+            int lo = Math.Max(0, center - WordRange - 2);
+            int hi = Math.Min(_layouts.Length - 1, center + WordRange + 2);
+            for (int i = lo; i <= hi; i++)
+            {
+                var layout = _layouts[i];
+                if (layout == null) continue;
+                bool wordWindow = _singing[i] || Math.Abs(i - _playLine) <= WordRange;
+                if (!wordWindow) continue;
+                var line = _lines[i];
+                if (layout.IsWordLine && line.Segments is { Count: > 0 })
+                {
+                    if (HasLiveWords(line.Segments, layout.Words, prev, cur)) return true;
+                }
+                if (layout.HasHarmony && line.BackgroundSegments is { Count: > 0 })
+                {
+                    if (HasLiveWords(line.BackgroundSegments, layout.HarmonyWords, prev, cur)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasLiveWords(IReadOnlyList<LyricWordSegment> segs,
+            List<WordBox> boxes, double prev, double cur)
+        {
+            foreach (var wb in boxes)
+            {
+                var seg = segs[wb.SegIndex];
+                // 跳过的帧里刚好跨过词起点，也必须重绘一次。
+                if (seg.Start > prev && seg.Start <= cur) return true;
+                if (cur < seg.Start) continue;
+                if (cur < seg.End) return true; // 正在擦除
+                if (wb.IsEmphasis)
+                {
+                    if (cur < wb.EmpVisualEnd) return true; // 辉光/缩放/上浮尾段
+                }
+                else if (cur < seg.Start + WordLiftRamp)
+                {
+                    return true; // 普通词微升仍在进行
+                }
+            }
+            return false;
         }
 
         // ===================== 播放行计算（抢唱/LEAD 过渡） =====================
@@ -864,6 +1128,7 @@ namespace MusicPlayer.Controls
         private void BuildLayout(double width)
         {
             int n = _lines.Length;
+            DisposeLayoutPaths(_layouts);
             _layouts = new LineLayout[n];
             _lineTops = new double[n];
             _lineCenters = new double[n];
@@ -931,18 +1196,22 @@ namespace MusicPlayer.Controls
                     cursor = layout.HarmonyTop + layout.HarmonyHeight;
                 }
 
-                // 译文副行
-                if (line.HasTranslation)
+                // 译文副行：主唱译文在前，和声译文另起一行
+                if (line.HasTranslation || line.HasBackgroundTranslation)
                 {
                     layout.HasTranslation = true;
                     layout.TransFontSize = (float)transSize;
                     layout.TransLineHeight = (float)transLineH;
                     layout.TransTop = cursor + (float)TranslationTopMargin;
                     layout.TransFont = GetFont(regTf, layout.TransFontSize);
-                    // 用正无穷表示“不限制行数”。此前误传 float.MaxValue（有限值），
-                    // WrapText 里 (int)(maxHeight / lineH) 溢出成负数，maxRows 被兜成 1，
-                    // 导致长译文只显示一行并截断省略，无法换行。
-                    layout.TransLines = WrapText(layout.TransFont, line.Translation!, avail, float.PositiveInfinity, layout.TransLineHeight);
+                    var transLines = new List<string>();
+                    if (line.HasTranslation)
+                        transLines.AddRange(WrapText(layout.TransFont, line.Translation!,
+                            avail, float.PositiveInfinity, layout.TransLineHeight));
+                    if (line.HasBackgroundTranslation)
+                        transLines.AddRange(WrapText(layout.TransFont, line.BackgroundTranslation!,
+                            avail, float.PositiveInfinity, layout.TransLineHeight));
+                    layout.TransLines = transLines;
                     layout.TransHeight = Math.Max(1, layout.TransLines.Count) * layout.TransLineHeight;
                     cursor = layout.TransTop + layout.TransHeight;
                 }
@@ -992,6 +1261,10 @@ namespace MusicPlayer.Controls
             }
             if (row.Count > 0) rows.Add(row);
 
+            int lastWordIdx = -1;
+            for (int i = 0; i < segs.Count; i++)
+                if (!string.IsNullOrWhiteSpace(segs[i].DisplayText)) lastWordIdx = i;
+
             for (int r = 0; r < rows.Count; r++)
             {
                 var rr = rows[r];
@@ -1003,16 +1276,125 @@ namespace MusicPlayer.Controls
                 float yy = topOffset + r * lineH;
                 foreach (var idx in rr)
                 {
-                    boxes.Add(new WordBox
+                    var wb = new WordBox
                     {
                         SegIndex = idx,
                         Text = segs[idx].DisplayText,
                         X = x,
                         Y = yy,
                         Width = widths[idx],
-                    });
+                    };
+                    // 按完整文本建字盒，再只去掉首尾空白：保留词尾空格宽度，避免强调词被拉长后吃掉词间距。
+                    BuildGlyphBoxes(font, wb.Text, wb.Width, wb.Glyphs);
+                    TrimGlyphBoxWhitespace(wb.Glyphs);
+                    boxes.Add(wb);
                     x += widths[idx];
                 }
+            }
+
+            AssignEmphasisGroups(boxes, segs, lastWordIdx);
+            BindWordPaths(font, boxes);
+        }
+
+        /// <summary>把每个词的路径直接绑定到布局对象，绘制热路径不再查字符串字典。</summary>
+        private void BindWordPaths(SKFont font, List<WordBox> boxes)
+        {
+            foreach (var wb in boxes)
+            {
+                if (wb.IsEmphasis)
+                {
+                    foreach (var g in wb.Glyphs)
+                    {
+                        if (TryGetTextPaths(font, g.Text, out var src))
+                            g.Paths = ClonePaths(src);
+                        else
+                        {
+                            g.Paths = Array.Empty<SKPath>();
+                            g.PathFailed = true;
+                        }
+                    }
+                }
+                else
+                {
+                    if (TryGetTextPaths(font, wb.Text, out var src))
+                        wb.Paths = ClonePaths(src);
+                    else
+                    {
+                        wb.Paths = Array.Empty<SKPath>();
+                        wb.PathFailed = true;
+                    }
+                }
+            }
+        }
+
+        private static SKPath[] ClonePaths(SKPath[] source)
+        {
+            var copy = new SKPath[source.Length];
+            for (int i = 0; i < source.Length; i++) copy[i] = new SKPath(source[i]);
+            return copy;
+        }
+
+        private static void DisposeLayoutPaths(LineLayout[] layouts)
+        {
+            foreach (var layout in layouts)
+            {
+                if (layout == null) continue;
+                DisposeWordPaths(layout.Words);
+                DisposeWordPaths(layout.HarmonyWords);
+            }
+        }
+
+        private static void DisposeWordPaths(List<WordBox> boxes)
+        {
+            foreach (var wb in boxes)
+            {
+                foreach (var p in wb.Paths) p.Dispose();
+                wb.Paths = Array.Empty<SKPath>();
+                foreach (var g in wb.Glyphs)
+                {
+                    foreach (var p in g.Paths) p.Dispose();
+                    g.Paths = Array.Empty<SKPath>();
+                }
+            }
+        }
+
+        /// <summary>去掉字盒列表首尾的纯空白 glyph；中间空格保留。</summary>
+        private static void TrimGlyphBoxWhitespace(List<GlyphBox> glyphs)
+        {
+            int start = 0, end = glyphs.Count;
+            while (start < end && string.IsNullOrWhiteSpace(glyphs[start].Text)) start++;
+            while (end > start && string.IsNullOrWhiteSpace(glyphs[end - 1].Text)) end--;
+            if (start == 0 && end == glyphs.Count) return;
+            glyphs.RemoveRange(end, glyphs.Count - end);
+            if (start > 0) glyphs.RemoveRange(0, start);
+        }
+
+        /// <summary>把词拆成 grapheme（英文逐字母、中文逐字、emoji 不拆散），
+        /// 并按词宽等比归一，保证逐字符绘制后仍与整词测量宽度对齐。</summary>
+        private void BuildGlyphBoxes(SKFont font, string text, float width, List<GlyphBox> glyphs)
+        {
+            glyphs.Clear();
+            if (string.IsNullOrEmpty(text) || width <= 0.01f) return;
+
+            var parts = new List<(string Text, float Width)>(text.Length);
+            float sum = 0;
+            var e = StringInfo.GetTextElementEnumerator(text);
+            while (e.MoveNext())
+            {
+                string s = e.GetTextElement();
+                float w = MeasureTextWithFallback(font, s);
+                parts.Add((s, w));
+                sum += w;
+            }
+            if (parts.Count == 0) return;
+
+            float scale = sum > 0.001f ? width / sum : 1f;
+            float x = 0;
+            foreach (var (t, w) in parts)
+            {
+                float cw = w * scale;
+                glyphs.Add(new GlyphBox { Text = t, X = x, Width = cw });
+                x += cw;
             }
         }
 
@@ -1089,7 +1471,11 @@ namespace MusicPlayer.Controls
                 double top = _lineTops[i] - _scrollOffset;
                 if (i <= _liftLastIdx) top += _liftValue;
 
-                if (top + layout.BlockHeight < -60 || top > viewH + 60) continue;
+                // 强调词的辉光/缩放/上浮会超出文字包围盒；有强调动画时给图层/剔除边界留空间。
+                float glowPad = HasActiveEmphasis(i, layout)
+                    ? layout.MainFontSize * 0.55f
+                    : 0f;
+                if (top + layout.BlockHeight < -60 - glowPad || top > viewH + 60 + glowPad) continue;
 
                 double opacity = _opacity[i];
                 if (opacity <= 0.004) continue;
@@ -1124,10 +1510,10 @@ namespace MusicPlayer.Controls
                     {
                         float padL = sigma * 3f + 1f;
                         var bounds = new SKRect(
-                            bx0 - padL,
-                            (float)top - padL - (float)WordLiftPixels,
-                            bx1 + padL,
-                            (float)top + layout.ContentHeight + padL);
+                            bx0 - padL - glowPad,
+                            (float)top - padL - glowPad - EmphasisPadPixels,
+                            bx1 + padL + glowPad,
+                            (float)top + layout.ContentHeight + padL + glowPad);
                         canvas.SaveLayer(bounds, layerPaint);
                     }
                     else
@@ -1146,7 +1532,7 @@ namespace MusicPlayer.Controls
             DrawInterludeDots(canvas, viewW);
         }
 
-        /// <summary>判定行内容本帧是否仍在变化（逐字擦除/微升进行中）。
+        /// <summary>判定行内容本帧是否仍在变化（逐字高亮/逐字符微升进行中）。
         /// 返回 false 表示可进位图缓存，fingerprint 为内容指纹（与绘制状态一一对应）。</summary>
         private bool ClassifyLine(int i, LineLayout layout, out int fingerprint)
         {
@@ -1174,8 +1560,20 @@ namespace MusicPlayer.Controls
                 else
                 {
                     double p = complete ? 1 : WordProgress(seg, _curSeconds);
-                    bool liftDone = _curSeconds >= seg.Start + WordLiftRamp;
-                    if (p >= 1 && liftDone) state = 2; // 已唱完且微升到位 → 静态
+                    bool emphasis = wb.IsEmphasis;
+                    bool liftDone;
+                    if (emphasis)
+                    {
+                        double visualEnd = EmphasisVisualEnd(seg, wb);
+                        liftDone = _curSeconds >= visualEnd;
+                        if (_curSeconds >= seg.Start && _curSeconds < visualEnd)
+                            dynamic = true; // 逐字符辉光/缩放/上浮期间必须实时绘制
+                    }
+                    else
+                    {
+                        liftDone = _curSeconds >= seg.Start + WordLiftRamp;
+                    }
+                    if (p >= 1 && liftDone) state = 2;
                     else { state = 1; dynamic = true; }
                 }
                 h = unchecked((h ^ (state * 397 + wb.SegIndex)) * 16777619);
@@ -1191,7 +1589,19 @@ namespace MusicPlayer.Controls
                     else
                     {
                         double p = WordProgress(seg, _curSeconds);
-                        bool liftDone = _curSeconds >= seg.Start + WordLiftRamp;
+                        bool emphasis = wb.IsEmphasis;
+                        bool liftDone;
+                        if (emphasis)
+                        {
+                            double visualEnd = EmphasisVisualEnd(seg, wb);
+                            liftDone = _curSeconds >= visualEnd;
+                            if (_curSeconds >= seg.Start && _curSeconds < visualEnd)
+                                dynamic = true;
+                        }
+                        else
+                        {
+                            liftDone = _curSeconds >= seg.Start + WordLiftRamp;
+                        }
                         if (p >= 1 && liftDone) state = 2;
                         else { state = 1; dynamic = true; }
                     }
@@ -1251,8 +1661,9 @@ namespace MusicPlayer.Controls
             if (!TryGetLineBounds(i, layout, viewW, out float bx0, out float bx1)) return null;
 
             float padL = sigma > 0.03f ? sigma * 3f + 1f : 2f; // 模糊扩散约 3σ；无模糊时留 2px 防字形边缘裁切
+            float padTop = padL + EmphasisPadPixels;            // 强调词缩放/上浮会顶出内容顶边
             float logW = bx1 - bx0 + padL * 2;
-            float logH = layout.ContentHeight + padL * 2;
+            float logH = layout.ContentHeight + padL + padTop;
             int wPx = Math.Max(1, (int)Math.Ceiling(logW * scale));
             int hPx = Math.Max(1, (int)Math.Ceiling(logH * scale));
 
@@ -1260,7 +1671,7 @@ namespace MusicPlayer.Controls
             using (var c = new SKCanvas(bmp))
             {
                 c.Scale(scale, scale);
-                c.Translate(padL - bx0, padL);
+                c.Translate(padL - bx0, padTop);
                 DrawLine(c, i, layout, 0, 255, viewW);
             }
 
@@ -1286,7 +1697,7 @@ namespace MusicPlayer.Controls
             {
                 Image = img,
                 Left = bx0 - padL,
-                Top = -padL,
+                Top = -padTop,
                 Width = wPx / scale,
                 Height = hPx / scale,
                 Bytes = (long)wPx * hPx * 4,
@@ -1398,6 +1809,7 @@ namespace MusicPlayer.Controls
             foreach (var kv in _lineImages) kv.Value.Image.Dispose();
             _lineImages.Clear();
             _lineImageBytes = 0;
+            ClearGlowGlyphCache();
         }
 
         private void DrawLine(SKCanvas canvas, int i, LineLayout layout,
@@ -1418,22 +1830,20 @@ namespace MusicPlayer.Controls
                 var segs = line.Segments!;
                 bool wordWindow = _singing[i] || Math.Abs(i - _playLine) <= WordRange;
                 bool complete = _curSeconds > _lineEnds[i] + 0.05;
-
                 foreach (var wb in layout.Words)
                 {
                     var seg = segs[wb.SegIndex];
                     float baseline = top + wb.Y + topPad - fm.Ascent;
-
                     double progress = 0;
-                    float lift = 0;
+                    float wordLift = 0;
                     if (wordWindow)
                     {
                         progress = complete ? 1 : WordProgress(seg, _curSeconds);
                         if (_curSeconds >= seg.Start)
-                            lift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
+                            wordLift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
                     }
-
-                    DrawWord(canvas, font, wb.Text, padX + wb.X, baseline - lift, wb.Width, progress, alpha);
+                    DrawWord(canvas, font, wb, seg, padX + wb.X, baseline, alpha,
+                        progress, wordLift, wordWindow, false);
                 }
             }
             else
@@ -1470,17 +1880,16 @@ namespace MusicPlayer.Controls
                 {
                     var seg = bgSegs[wb.SegIndex];
                     float baseline = top + wb.Y + topPad - fm.Ascent;
-
                     double progress = 0;
-                    float lift = 0;
+                    float wordLift = 0;
                     if (hWordWindow)
                     {
                         progress = WordProgress(seg, _curSeconds);
                         if (_curSeconds >= seg.Start)
-                            lift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
+                            wordLift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
                     }
-
-                    DrawWord(canvas, font, wb.Text, padX + wb.X, baseline - lift, wb.Width, progress, hAlpha);
+                    DrawWord(canvas, font, wb, seg, padX + wb.X, baseline, hAlpha,
+                        progress, wordLift, hWordWindow, true);
                 }
             }
 
@@ -1509,6 +1918,378 @@ namespace MusicPlayer.Controls
         {
             if (!_fullscreen) return (avail - w) / 2f;
             return duet ? avail - w : 0;
+        }
+
+        private static bool IsCjkOrKana(int cp)
+        {
+            return (cp >= 0x3040 && cp <= 0x30FF) ||  // 平假名/片假名（含长音符 ー）
+                   (cp >= 0x3400 && cp <= 0x4DBF) ||  // CJK 扩展 A
+                   (cp >= 0x4E00 && cp <= 0x9FFF) ||  // CJK 基本区
+                   (cp >= 0xF900 && cp <= 0xFAFF) ||  // 兼容区
+                   (cp >= 0x20000 && cp <= 0x2FA1F);  // 扩展 B-F
+        }
+
+        private static bool IsCjkWord(string text)
+        {
+            bool any = false;
+            for (int i = 0; i < text.Length;)
+            {
+                char c = text[i];
+                int cp, len;
+                if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                {
+                    cp = char.ConvertToUtf32(c, text[i + 1]);
+                    len = 2;
+                }
+                else
+                {
+                    cp = c;
+                    len = 1;
+                }
+                bool isWhitespace = cp <= 0xFFFF && char.IsWhiteSpace((char)cp);
+                if (isWhitespace)
+                {
+                    i += len;
+                    continue;
+                }
+                bool isPunctuation = cp <= 0xFFFF && char.IsPunctuation((char)cp);
+                if (!IsCjkOrKana(cp) && !isPunctuation) return false;
+                if (IsCjkOrKana(cp)) any = true;
+                i += len;
+            }
+            return any;
+        }
+
+        private static bool ContainsCjkOrKana(string text)
+        {
+            for (int i = 0; i < text.Length;)
+            {
+                char c = text[i];
+                int cp, len;
+                if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                {
+                    cp = char.ConvertToUtf32(c, text[i + 1]);
+                    len = 2;
+                }
+                else
+                {
+                    cp = c;
+                    len = 1;
+                }
+                if (IsCjkOrKana(cp)) return true;
+                i += len;
+            }
+            return false;
+        }
+
+        /// <summary>强调判定：中日文单字 ≥1.3s；中日文多字词 2~4 字且 ≥1.3s；英文 ≥1.3s 且 2~9 字符。</summary>
+        private static bool IsEmphasisText(string text, double start, double end, int glyphCount)
+        {
+            double duration = end - start;
+            text = text.Trim();
+            if (string.IsNullOrEmpty(text)) return false;
+            if (IsCjkWord(text))
+            {
+                if (glyphCount <= 1) return duration >= EmphasisCjkSingleMinSeconds;
+                return glyphCount <= EmphasisCjkMaxChars && duration >= EmphasisMinSeconds;
+            }
+            return duration >= EmphasisEnglishMinSeconds &&
+                   text.Length >= EmphasisEnglishMinChars &&
+                   text.Length <= EmphasisEnglishMaxChars;
+        }
+
+        private static WordsSegmenter? CreateCjkWordSegmenter()
+        {
+            try { return new WordsSegmenter("zh-Hans"); }
+            catch { return null; }
+        }
+
+        /// <summary>对一行歌词做中日文分词，记录每个词结束处的字符偏移。
+        /// 返回 null 时退化为逐 segment 判断。</summary>
+        private static HashSet<int>? BuildCjkWordBoundaries(string text)
+        {
+            if (CjkWordSegmenter == null || string.IsNullOrEmpty(text)) return null;
+            try
+            {
+                var ends = new HashSet<int>();
+                foreach (var word in CjkWordSegmenter.GetTokens(text))
+                {
+                    var s = word.SourceTextSegment;
+                    ends.Add((int)(s.StartPosition + s.Length));
+                }
+                return ends;
+            }
+            catch { return null; }
+        }
+
+        private static bool IsWordBoundary(IReadOnlyList<LyricWordSegment> segs, int a, int b,
+            HashSet<int>? cjkWordEnds, int boundaryOffset)
+        {
+            string sa = segs[a].DisplayText;
+            string sb = segs[b].DisplayText;
+            if (string.IsNullOrWhiteSpace(sa) || string.IsNullOrWhiteSpace(sb)) return true;
+            // 空格可能在 CJK 段的尾部/下一个段的头部（TTML 把词间空白挂在 span 上），
+            // 必须在 CJK 分支之前判断；否则 segmented word 边界会盖掉空格边界。
+            if (char.IsWhiteSpace(sa[^1]) || char.IsWhiteSpace(sb[0])) return true;
+
+            bool ca = ContainsCjkOrKana(sa);
+            bool cb = ContainsCjkOrKana(sb);
+            if (ca || cb)
+            {
+                if (ca != cb) return true; // CJK 与英文/数字/标点之间不合并
+                // 均为 CJK：按系统分词边界决定，保证"今宵""上选"这类多字词能合并。
+                if (cjkWordEnds != null) return cjkWordEnds.Contains(boundaryOffset);
+                return true; // 没有分词器时保持旧的逐字行为
+            }
+
+            return char.IsWhiteSpace(sa[^1]) || char.IsWhiteSpace(sb[0]);
+        }
+
+        /// <summary>TTML 会把英文词拆成多个 span，也会把中文逐字拆开；按行分词后把同一词的相邻段合并。
+        /// 合并只影响强调参数/动画，不改变每段的擦除时间。</summary>
+        private static void AssignEmphasisGroups(List<WordBox> boxes,
+            IReadOnlyList<LyricWordSegment> segs, int lastWordIdx)
+        {
+            int i = 0;
+            while (i < boxes.Count)
+            {
+                int rowEnd = i + 1;
+                while (rowEnd < boxes.Count &&
+                       Math.Abs(boxes[rowEnd].Y - boxes[i].Y) < 0.01f)
+                    rowEnd++;
+
+                var rowText = new StringBuilder();
+                var rowEnds = new int[rowEnd - i];
+                bool rowHasCjk = false;
+                for (int k = i; k < rowEnd; k++)
+                {
+                    rowText.Append(boxes[k].Text);
+                    rowEnds[k - i] = rowText.Length;
+                    if (!rowHasCjk && ContainsCjkOrKana(boxes[k].Text)) rowHasCjk = true;
+                }
+                HashSet<int>? cjkWordEnds = rowHasCjk
+                    ? BuildCjkWordBoundaries(rowText.ToString())
+                    : null;
+
+                int g = i;
+                while (g < rowEnd)
+                {
+                    int j = g + 1;
+                    while (j < rowEnd &&
+                           !IsWordBoundary(segs, boxes[j - 1].SegIndex, boxes[j].SegIndex,
+                               cjkWordEnds, rowEnds[j - 1 - i]))
+                        j++;
+
+                    var group = new List<WordBox>(j - g);
+                    for (int k = g; k < j; k++) group.Add(boxes[k]);
+
+                    double start = double.MaxValue;
+                    double end = double.MinValue;
+                    bool isLast = false;
+                    int anchor = 0;
+                    var text = new StringBuilder();
+                    foreach (var wb in group)
+                    {
+                        var seg = segs[wb.SegIndex];
+                        start = Math.Min(start, seg.Start);
+                        end = Math.Max(end, seg.End);
+                        if (wb.SegIndex == lastWordIdx) isLast = true;
+                        anchor += wb.Glyphs.Count;
+                        text.Append(wb.Text);
+                    }
+
+                    string merged = text.ToString().Trim();
+                    if (anchor > 0 && IsEmphasisText(merged, start, end, anchor))
+                        ApplyEmphasisGroup(group, start, end, isLast, anchor);
+                    else
+                        foreach (var wb in group) wb.IsEmphasis = false;
+
+                    g = j;
+                }
+
+                i = rowEnd;
+            }
+        }
+
+        private static void ApplyEmphasisGroup(List<WordBox> group,
+            double start, double end, bool isLast, int anchor)
+        {
+            float du = (float)Math.Max(1.0, end - start);
+
+            float amount = du / 2f;
+            amount = amount > 1f ? MathF.Sqrt(amount) : amount * amount * amount;
+            amount *= 0.6f;
+
+            float blur = du / 3f;
+            blur = blur > 1f ? MathF.Sqrt(blur) : blur * blur * blur;
+            blur *= 0.5f;
+
+            if (isLast)
+            {
+                amount *= 1.6f;
+                blur *= 1.5f;
+                du *= 1.2f;
+            }
+
+            float lastDelay = du / EmphasisStaggerDivisor / Math.Max(1, anchor) * (anchor - 1);
+            float visualEnd = (float)Math.Max(end, start + lastDelay + du * EmphasisFloatFactor);
+
+            float empAmount = Math.Min(EmphasisMaxAmount, Math.Max(EmphasisMinAmount, amount));
+            float empBlur = Math.Min(EmphasisMaxBlur, Math.Max(EmphasisMinBlur, blur));
+
+            int offset = 0;
+            foreach (var wb in group)
+            {
+                wb.IsEmphasis = true;
+                wb.IsLastWord = isLast;
+                wb.EmpAmount = empAmount;
+                wb.EmpBlur = empBlur;
+                wb.EmpDuration = du;
+                wb.EmpAnchorCount = Math.Max(1, anchor);
+                wb.EmpStart = (float)start;
+                wb.EmpCharOffset = offset;
+                wb.EmpVisualEnd = visualEnd;
+                offset += wb.Glyphs.Count;
+            }
+        }
+
+        // AMLL 使用 32 帧关键帧；这里缓存一条 0→1→0 的强调曲线供逐字符采样。
+        private static readonly float[] EmpEaseTable = BuildEmpEaseTable();
+
+        private static float[] BuildEmpEaseTable()
+        {
+            var table = new float[33];
+            for (int i = 0; i <= 32; i++) table[i] = EmpEasingRaw(i / 32f);
+            return table;
+        }
+
+        private static float EmpEasingRaw(float x)
+        {
+            x = Math.Clamp(x, 0f, 1f);
+            if (x <= 0f || x >= 1f) return 0f;
+            return x < 0.5f
+                ? BezierY(x * 2f, 0.2f, 0.4f, 0.58f, 1f)
+                : 1f - BezierY((x - 0.5f) * 2f, 0.3f, 0f, 0.58f, 1f);
+        }
+
+        private static float SampleEmpEasing(float x)
+        {
+            x = Math.Clamp(x, 0f, 1f);
+            float f = x * 32f;
+            int i = (int)f;
+            if (i >= 32) return EmpEaseTable[32];
+            return EmpEaseTable[i] + (EmpEaseTable[i + 1] - EmpEaseTable[i]) * (f - i);
+        }
+
+        private static float BezierY(float x, float x1, float y1, float x2, float y2)
+        {
+            if (x <= 0f) return 0f;
+            if (x >= 1f) return 1f;
+
+            float t = x;
+            for (int i = 0; i < 10; i++)
+            {
+                float xt = BezierAxis(t, x1, x2);
+                float dx = BezierAxisDerivative(t, x1, x2);
+                if (MathF.Abs(dx) < 1e-4f) break;
+                float delta = (xt - x) / dx;
+                t = Math.Clamp(t - delta, 0f, 1f);
+                if (MathF.Abs(delta) < 1e-5f) break;
+            }
+            return BezierAxis(t, y1, y2);
+        }
+
+        private static float BezierAxis(float t, float p1, float p2)
+        {
+            float u = 1f - t;
+            return 3f * u * u * t * p1 + 3f * u * t * t * p2 + t * t * t;
+        }
+
+        private static float BezierAxisDerivative(float t, float p1, float p2)
+        {
+            float u = 1f - t;
+            return 3f * u * u * p1 + 6f * u * t * (p2 - p1) + 3f * t * t * (1f - p2);
+        }
+
+        private struct EmphasisMotion
+        {
+            public float Scale;
+            public float OffsetX;
+            public float OffsetY;
+            public float FloatY;
+            public float Glow;
+        }
+
+        /// <summary>单字符的强调状态：缩放、推挤、上浮和阴影透明度，全部按字符 delay 错峰。</summary>
+        private static EmphasisMotion GetEmphasisMotion(WordBox wb, int charIndex,
+            double tSinceWord, bool isBg, float fontSize)
+        {
+            float du = wb.EmpDuration;
+            int n = Math.Max(1, (int)wb.EmpAnchorCount);
+            int globalIndex = wb.EmpCharOffset + charIndex;
+            float delay = du / EmphasisStaggerDivisor / n * globalIndex;
+
+            float local = du > 0.001f ? (float)((tSinceWord - delay) / du) : 1f;
+            float trans = local <= 0f || local >= 1f ? 0f : SampleEmpEasing(local);
+
+            // AMLL 的逐字符 delay 会造成后段字符发光偏晚；这里叠加一条整词包络，
+            // 保证整个词同时有可见辉光，同时保留逐字符脉冲和自然的尾部余辉。
+            float wordLocal = du > 0.001f ? (float)(tSinceWord / du) : 1f;
+            float wordTrans = wordLocal <= 0f || wordLocal >= 1f ? 0f : SampleEmpEasing(wordLocal);
+
+            float glow = Math.Max(trans, wordTrans) * wb.EmpBlur;
+
+            float scale = 1f + trans * EmphasisScaleFactor * wb.EmpAmount;
+            float offsetX = -trans * EmphasisOffsetXFactor * wb.EmpAmount * (n / 2f - globalIndex) * fontSize;
+            float offsetY = -trans * EmphasisOffsetYFactor * wb.EmpAmount * fontSize;
+
+            float floatDuration = du * EmphasisFloatFactor;
+            float ff = floatDuration > 0.001f
+                ? Math.Clamp((float)((tSinceWord - delay) / floatDuration), 0f, 1f)
+                : 1f;
+            float up = EmphasisFloatEm * (isBg ? 2f : 1f);
+            float floatY = (MathF.Sin(ff * MathF.PI) * up + ff * up) * fontSize;
+
+            return new EmphasisMotion
+            {
+                Scale = scale,
+                OffsetX = offsetX,
+                OffsetY = offsetY,
+                FloatY = floatY,
+                Glow = glow,
+            };
+        }
+
+        /// <summary>强调动画何时真正结束：组参数中已按整词最后一个字符算好。</summary>
+        private static double EmphasisVisualEnd(LyricWordSegment seg, WordBox wb)
+        {
+            if (!wb.IsEmphasis) return seg.End;
+            return wb.EmpVisualEnd;
+        }
+
+        /// <summary>当前行/和声是否有强调动画仍在进行（辉光或上浮）。</summary>
+        private bool HasActiveEmphasis(int i, LineLayout layout)
+        {
+            if (!_singing[i] && Math.Abs(i - _playLine) > WordRange) return false;
+            var segs = _lines[i].Segments;
+            if (segs != null && layout.IsWordLine)
+            {
+                foreach (var wb in layout.Words)
+                {
+                    if (!wb.IsEmphasis) continue;
+                    if (_curSeconds >= wb.EmpStart && _curSeconds < wb.EmpVisualEnd) return true;
+                }
+            }
+            var bgSegs = _lines[i].BackgroundSegments;
+            if (bgSegs != null && layout.HasHarmony)
+            {
+                foreach (var wb in layout.HarmonyWords)
+                {
+                    if (!wb.IsEmphasis) continue;
+                    if (_curSeconds >= wb.EmpStart && _curSeconds < wb.EmpVisualEnd) return true;
+                }
+            }
+            return false;
         }
 
         private static double WordProgress(LyricWordSegment seg, double cur)
@@ -1617,77 +2398,191 @@ namespace MusicPlayer.Controls
             canvas.Restore();
         }
 
-        /// <summary>在调用方已 Translate 到词原点的局部坐标下绘制路径；失败则回退字形绘制。</summary>
-        private void DrawWordRuns(SKCanvas canvas, SKFont font, string text, SKPaint paint)
+        /// <summary>与普通词完全相同的四段软边擦除渐变；xOffset 用于逐字符路径。</summary>
+        private static SKShader? CreateWipeTextGradient(float width, float xOffset, double progress,
+            SKColor accent, SKColor inactive)
         {
-            if (!TryGetTextPaths(font, text, out var paths))
-            {
-                DrawTextWithFallback(canvas, font, text, 0, 0, paint);
-                return;
-            }
-            foreach (var p in paths) canvas.DrawPath(p, paint);
+            if (width <= 0.01f || progress <= 0 || progress >= 1) return null;
+
+            float fade = Math.Clamp(width * 0.28f, 4f, 14f);
+            fade = Math.Min(fade, width / 2f);
+            float wipe = width * (float)progress;
+            fade = Math.Min(fade, 2f * wipe);
+            fade = Math.Min(fade, 2f * (width - wipe));
+            float onEnd = Math.Max(0f, wipe - fade / 2f);
+            float offStart = Math.Min(width, wipe + fade / 2f);
+
+            float p1 = onEnd / width;
+            float p2 = offStart / width;
+
+            return SKShader.CreateLinearGradient(
+                new SKPoint(-xOffset, 0), new SKPoint(width - xOffset, 0),
+                new[] { accent, accent, inactive, inactive },
+                new[] { 0f, p1, p2, 1f },
+                SKShaderTileMode.Clamp);
         }
 
-        private void DrawWord(SKCanvas canvas, SKFont font, string text, float x, float baseline,
-            float width, double progress, byte alpha)
+        private void DrawWordPaths(SKCanvas canvas, SKFont font, WordBox wb, SKPaint paint)
         {
-            if (string.IsNullOrEmpty(text)) return;
+            if (wb.PathFailed)
+            {
+                DrawTextWithFallback(canvas, font, wb.Text, 0, 0, paint);
+                return;
+            }
+            foreach (var p in wb.Paths) canvas.DrawPath(p, paint);
+        }
+
+        private void DrawGlyphPaths(SKCanvas canvas, SKFont font, GlyphBox g, SKPaint paint)
+        {
+            if (g.PathFailed)
+            {
+                DrawTextWithFallback(canvas, font, g.Text, 0, 0, paint);
+                return;
+            }
+            foreach (var p in g.Paths) canvas.DrawPath(p, paint);
+        }
+
+        /// <summary>普通词：原有整词软边擦除 + 词级微升。</summary>
+        private void DrawNormalWord(SKCanvas canvas, SKFont font, WordBox wb, float x, float baseline,
+            byte alpha, double progress, float wordLift)
+        {
             var paint = _textPaint;
             var accent = WithAlpha(_accent, alpha);
             var inactive = WithAlpha(_inactive, alpha);
 
-            // 词内局部坐标：基线 y=0、词首 x=0。整个词在浮点坐标下绘制，
-            // 滚动/微升的小数偏移不会被 Skia 的字形缓存取整。
             canvas.Save();
-            canvas.Translate(x, baseline);
+            canvas.Translate(x, baseline - wordLift);
 
+            paint.MaskFilter = null;
             if (progress <= 0)
             {
                 paint.Shader = null;
                 paint.Color = inactive;
-                DrawWordRuns(canvas, font, text, paint);
+                DrawWordPaths(canvas, font, wb, paint);
             }
             else if (progress >= 1)
             {
                 paint.Shader = null;
                 paint.Color = accent;
-                DrawWordRuns(canvas, font, text, paint);
+                DrawWordPaths(canvas, font, wb, paint);
             }
             else
             {
-                // 软边擦除：四段线性渐变。软边过宽会让短词（单个 CJK 字/假名）在擦除期间
-                // 大面积呈现"强调色与未唱灰"的淡色混合，擦除结束瞬间跳回纯强调色，肉眼可见；
-                // 收紧软边宽度（上限 14px、占比 0.28），收尾过渡更平滑、跳变更弱。
-                float fade = Math.Clamp(width * 0.28f, 4f, 14f);
-                fade = Math.Min(fade, width / 2f);
-                float wipe = width * (float)progress;
-                fade = Math.Min(fade, 2f * wipe);
-                fade = Math.Min(fade, 2f * (width - wipe));
-                float onEnd = Math.Max(0f, wipe - fade / 2f);
-                float offStart = Math.Min(width, wipe + fade / 2f);
-
-                float p1 = width > 0 ? onEnd / width : 0;
-                float p2 = width > 0 ? offStart / width : 1;
-
-                // 渐变端点用词内坐标 (0..width)，外层 Translate 负责绝对位置；
-                // 视觉结果与原绝对坐标渐变一致。
-                using var shader = SKShader.CreateLinearGradient(
-                    new SKPoint(0, 0), new SKPoint(width, 0),
-                    new[] { accent, accent, inactive, inactive },
-                    new[] { 0f, p1, p2, 1f },
-                    SKShaderTileMode.Clamp);
-                // _textPaint 是字段级共享画笔，上一处（上一行末尾词、或缓存栅格化）绘制会把
-                // paint.Color 留成另一个 alpha 值。SKShader 绘制时画笔颜色仍参与最终合成
-                // （shader 颜色 × paint.Color），若残留颜色 alpha < 255，渐变的 accent/inactive
-                // 会被二次衰减——整词同时变淡、对每行首词尤其明显（它前面隔着一整行，残留
-                // alpha 最低）。这里把画笔颜色复位为满 alpha 白，让 shader 颜色原样通过。
-                paint.Color = SKColors.White;
-                paint.Shader = shader;
-                DrawWordRuns(canvas, font, text, paint);
-                paint.Shader = null;
+                using var shader = CreateWipeTextGradient(wb.Width, 0, progress, accent, inactive);
+                if (shader != null)
+                {
+                    paint.Color = SKColors.White;
+                    paint.Shader = shader;
+                    DrawWordPaths(canvas, font, wb, paint);
+                    paint.Shader = null;
+                }
+                else
+                {
+                    paint.Shader = null;
+                    paint.Color = accent;
+                    DrawWordPaths(canvas, font, wb, paint);
+                }
             }
 
+            paint.MaskFilter = null;
+            paint.Shader = null;
             canvas.Restore();
+        }
+
+        /// <summary>把 AMLL 的 scale/translate 强调变换作用到单字符路径上。</summary>
+        private static void ApplyEmphasisMotion(SKCanvas canvas, GlyphBox g, EmphasisMotion m, float fontSize)
+        {
+            canvas.Translate(g.X + m.OffsetX, m.OffsetY - m.FloatY);
+            float cx = g.Width * 0.5f;
+            float cy = -fontSize * 0.35f;
+            canvas.Translate(cx, cy);
+            canvas.Scale(m.Scale, m.Scale);
+            canvas.Translate(-cx, -cy);
+        }
+
+        /// <summary>强调词：普通词擦除 + AMLL 的逐字符强调色 text-shadow 脉冲/缩放/上浮。</summary>
+        private void DrawEmphasisWord(SKCanvas canvas, SKFont font, WordBox wb, LyricWordSegment seg,
+            float x, float baseline, byte alpha, double progress, bool isBg)
+        {
+            var paint = _textPaint;
+            var accent = WithAlpha(_accent, alpha);
+            var inactive = WithAlpha(_inactive, alpha);
+            double tSinceWord = _curSeconds - wb.EmpStart;
+
+            var motions = new EmphasisMotion[wb.Glyphs.Count];
+            for (int i = 0; i < wb.Glyphs.Count; i++)
+                motions[i] = GetEmphasisMotion(wb, i, tSinceWord, isBg, font.Size);
+
+            canvas.Save();
+            canvas.Translate(x, baseline);
+
+            // 强调色阴影使用预模糊的字形图像；每帧只做图像缩放/alpha 合成。
+            float maxCharGlow = 0f;
+            foreach (var m in motions) maxCharGlow = Math.Max(maxCharGlow, m.Glow);
+            if (maxCharGlow > 0.001f)
+            {
+                float wideSigma = Math.Min(EmphasisMaxShadowEm, wb.EmpBlur * 0.45f) * font.Size * 0.5f;
+                float tightSigma = Math.Min(0.12f, wb.EmpBlur * 0.18f) * font.Size * 0.5f;
+                for (int i = 0; i < wb.Glyphs.Count; i++)
+                {
+                    DrawGlowGlyph(canvas, font, wb.Glyphs[i], motions[i], wideSigma, 0.85f, alpha, maxCharGlow);
+                    DrawGlowGlyph(canvas, font, wb.Glyphs[i], motions[i], tightSigma, 1.0f, alpha, maxCharGlow);
+                }
+            }
+
+            // 清晰文字仍使用普通词同一套软边擦除；强调只叠加字符变换和阴影。
+            for (int i = 0; i < wb.Glyphs.Count; i++)
+            {
+                var g = wb.Glyphs[i];
+                canvas.Save();
+                ApplyEmphasisMotion(canvas, g, motions[i], font.Size);
+
+                paint.MaskFilter = null;
+                if (progress <= 0)
+                {
+                    paint.Shader = null;
+                    paint.Color = inactive;
+                    DrawGlyphPaths(canvas, font, g, paint);
+                }
+                else if (progress >= 1)
+                {
+                    paint.Shader = null;
+                    paint.Color = accent;
+                    DrawGlyphPaths(canvas, font, g, paint);
+                }
+                else
+                {
+                    using var shader = CreateWipeTextGradient(wb.Width, g.X, progress, accent, inactive);
+                    if (shader != null)
+                    {
+                        paint.Shader = shader;
+                        paint.Color = SKColors.White;
+                    }
+                    else
+                    {
+                        paint.Shader = null;
+                        paint.Color = accent;
+                    }
+                    DrawGlyphPaths(canvas, font, g, paint);
+                    paint.Shader = null;
+                }
+
+                canvas.Restore();
+            }
+
+            paint.MaskFilter = null;
+            paint.Shader = null;
+            canvas.Restore();
+        }
+
+        private void DrawWord(SKCanvas canvas, SKFont font, WordBox wb, LyricWordSegment seg,
+            float x, float baseline, byte alpha, double progress, float wordLift, bool wordWindow, bool isBg)
+        {
+            if (wb.Glyphs.Count == 0) return;
+            if (wordWindow && wb.IsEmphasis)
+                DrawEmphasisWord(canvas, font, wb, seg, x, baseline, alpha, progress, isBg);
+            else
+                DrawNormalWord(canvas, font, wb, x, baseline, alpha, progress, wordLift);
         }
 
         private void DrawInterludeDots(SKCanvas canvas, float viewW)

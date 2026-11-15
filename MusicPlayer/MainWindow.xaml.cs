@@ -108,6 +108,12 @@ namespace MusicPlayer
             LyricsView.PositionSeconds = () => _playback.Position.TotalSeconds;
             LyricsView.IsPlaying = () => _vm.IsPlaying;
             LyricsView.SeekToSeconds = t => _vm.Seek(TimeSpan.FromSeconds(t));
+            // 内存归因诊断：歌词控件侧缓存规模（行位图/辉光字形/文本路径）随切歌日志一起记录
+            MemDiag.SkiaStatsProvider = () =>
+            {
+                var s = LyricsView.CacheStats;
+                return new MemDiag.SkiaStats(s.Lines, s.Bytes, s.Glow, s.Paths);
+            };
             // 进度条：点击任意位置跳转、按住拖动跟随、悬浮时间提示（见下方 Seek_* 处理器）
             SeekSlider.PreviewMouseLeftButtonDown += Seek_PreviewMouseDown;
             SeekSlider.PreviewMouseMove += Seek_PreviewMouseMove;
@@ -223,6 +229,10 @@ namespace MusicPlayer
             _vm.StartThumbnailLoading();
             // 首次启动的用户协议（确认过一次后不再出现）
             ShowAgreementIfNeeded();
+            // 内存归因基线：启动完成后记一行；随后每 10 秒按工作集变化补采样，
+            // 这样"滚曲库/进全屏"这类不切歌的操作也能在日志里看到。
+            MemDiag.Mark("startup", _vm.Tracks);
+            MemDiag.StartPeriodicSampling(() => _vm.Tracks);
         }
 
         // ---- 首次启动的用户协议 ----
@@ -364,6 +374,7 @@ namespace MusicPlayer
 
         private void Window_Closing(object? sender, CancelEventArgs e)
         {
+            MemDiag.Mark("closing", _vm.Tracks);
             SaveWindowSize();
         }
 
@@ -829,6 +840,9 @@ namespace MusicPlayer
             // Bring into view more reliably for GridView: also scroll the container.
             var container = Playlist.ItemContainerGenerator.ContainerFromIndex(idx) as ListViewItem;
             container?.BringIntoView();
+            // 曲库封面有内存预算，被淘汰的行滚回可视区时不一定触发 DataContextChanged：
+            // 按索引窗口兜底补一次封面请求。
+            _vm.EnsureThumbnailsAround(idx);
         }
 
         /// <summary>歌曲列表工具栏：滚动到正在播放的歌曲。</summary>
@@ -3003,12 +3017,12 @@ namespace MusicPlayer
             var inactiveColor = Color.FromRgb(0x9A, 0xA0, 0xA6);
             if (TryFindResource("TextSecondary") is SolidColorBrush secondary)
             {
-                // 歌词底层的"未唱"暗字比正文次级色再淡一档：向卡片背景混入 32%。
-                // 浅色主题下更浅、深色主题下更暗（都更接近背景），始终明显淡于正在唱的字。
+                // 歌词底层的"未唱"暗字比正文次级色再淡一档：向卡片背景混入。
+                // 浅色主题下要更淡（55%），深色主题保持 32%，避免高亮字与底字对比过强。
                 var bg = TryFindResource("CardBrush") is SolidColorBrush card
                     ? card.Color
                     : Colors.White;
-                const double t = 0.32;
+                double t = _vm.ThemeDark ? 0.32 : 0.55;
                 var c = secondary.Color;
                 inactiveColor = Color.FromRgb(
                     (byte)Math.Round(c.R + (bg.R - c.R) * t),

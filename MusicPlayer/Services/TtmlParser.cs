@@ -85,7 +85,8 @@ namespace MusicPlayer.Services
             foreach (var o in originals)
             {
                 if (string.IsNullOrWhiteSpace(o.Text)) continue;
-                result.Add(new LyricLine(o.Time, o.Text, o.Segments, o.Translation, o.Agent, o.Background));
+                result.Add(new LyricLine(o.Time, o.Text, o.Segments, o.Translation, o.Agent,
+                    o.Background, o.BackgroundTranslation));
             }
             return result.Count > 0 ? result : null;
         }
@@ -100,6 +101,7 @@ namespace MusicPlayer.Services
             /// <summary>和声（x-bg）词段：独立时间轴，渲染为同一行内的副行。</summary>
             public List<LyricWordSegment>? Background;
             public string? Translation;
+            public string? BackgroundTranslation;
             public string? Agent;
 
             public double Begin => Time.TotalSeconds;
@@ -145,8 +147,9 @@ namespace MusicPlayer.Services
             var words = new List<LyricWordSegment>(spans.Count);
             var bgWords = new List<LyricWordSegment>(4);
             // AMLL/Apple 的译文 span 常常不带 begin/end（如 ttm:role="x-translation"），
-            // 不在 TimedLeafSpans 里，需要单独收集整段译文文本。
-            string? translation = CollectTranslationText(p, rootLang);
+            // 不在 TimedLeafSpans 里，需要单独收集整段译文文本。主唱与和声译文分轨收集。
+            string? translation = CollectTranslationText(p, rootLang, backgroundOnly: false);
+            string? bgTranslation = CollectTranslationText(p, rootLang, backgroundOnly: true);
 
             for (int i = 0; i < spans.Count; i++)
             {
@@ -196,6 +199,9 @@ namespace MusicPlayer.Services
             {
                 words = bgWords;
                 bgWords = new List<LyricWordSegment>(0);
+                if (string.IsNullOrWhiteSpace(translation) && !string.IsNullOrWhiteSpace(bgTranslation))
+                    translation = bgTranslation;
+                bgTranslation = null;
             }
 
             if (words.Count == 0)
@@ -221,6 +227,7 @@ namespace MusicPlayer.Services
                 Segments = words,
                 Background = bgWords.Count > 0 ? bgWords : null,
                 Translation = translation,
+                BackgroundTranslation = bgTranslation,
                 Agent = AgentOf(p)
             };
         }
@@ -241,14 +248,16 @@ namespace MusicPlayer.Services
         }
 
         /// <summary>收集段落里的译文文本：整段译文直接取段落文本；行内译文 span 取其文本
-        /// （这类 span 往往没有 begin/end，不在逐字时间轴中）。</summary>
-        private static string? CollectTranslationText(XElement p, string? rootLang)
+        /// （这类 span 往往没有 begin/end，不在逐字时间轴中）。主唱与和声译文分开收集。</summary>
+        private static string? CollectTranslationText(XElement p, string? rootLang, bool backgroundOnly)
         {
-            if (IsTranslationNode(p, rootLang)) return p.Value.Trim();
+            if (IsTranslationNode(p, rootLang))
+                return backgroundOnly ? null : p.Value.Trim();
 
             var parts = p.Descendants()
                 .Where(e => IsTag(e, "span") && IsTranslationNode(e, rootLang))
                 .Where(e => !e.Descendants().Any(d => IsTag(d, "span") && IsTranslationNode(d, rootLang)))
+                .Where(e => IsBackgroundNode(e, p) == backgroundOnly)
                 .Select(e => e.Value)
                 .Where(v => !string.IsNullOrWhiteSpace(v))
                 .ToList();

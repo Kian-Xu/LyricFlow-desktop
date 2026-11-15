@@ -806,6 +806,12 @@ namespace MusicPlayer.ViewModels
         public MainViewModel(PlaybackService playback)
         {
             _playback = playback;
+            // 内存归因诊断：把 ViewModel 侧的缓存规模提供给 MemDiag（每次切歌记一行日志）
+            MemDiag.VmStatsProvider = () => new MemDiag.VmStats(
+                _localLyricsLru.Count, _amllOriginalLyrics.Count, _amllTried.Count, _amllApplied.Count,
+                _albumArt?.PixelWidth ?? 0, _albumArt?.PixelHeight ?? 0,
+                _albumArtLarge?.PixelWidth ?? 0, _albumArtLarge?.PixelHeight ?? 0);
+
             RefreshExtensions();
             _playback.TrackChanged += OnTrackChanged;
             // 曲目成功开始：若本次为主动切歌则弹系统通知（自动续播不弹）
@@ -998,8 +1004,10 @@ namespace MusicPlayer.ViewModels
                                 bytes = Convert.FromBase64String(cv); // 纯 base64
                             CoverCache.Save(srcKey ?? "unknown", trackId ?? "unknown", bytes); // 模块 H：落盘缓存
                         }
-                        // 列表缩略图 256px；只有当前播放曲目才额外解码 1024px 大图。
-                        // 每张 1024px 位图约占 4MB，若对全部在线曲目都解码会在启动时堆积数百 MB。
+                        // 列表缩略图 256px；大图只解码给"当前曲目"的 ViewModel 字段，
+                        // 不再写回 Track：实测每首在线歌会因此常驻一张 4MB 的 1024px 位图
+                        // （MemDiag 的 covers large 每首 +4.0MB），40 首就是 160MB。
+                        // 列表行 40px、专辑卡片 144px，256px 足够；全屏封面由播放服务另行解码。
                         var bmpSmall = BytesToBitmapImage(bytes, 256);
                         bool isCurrent = ReferenceEquals(t, CurrentTrack);
                         var bmpLarge = isCurrent ? BytesToBitmapImage(bytes, 1024) : null;
@@ -1008,7 +1016,7 @@ namespace MusicPlayer.ViewModels
                             _ = App.Current?.Dispatcher.BeginInvoke(new Action(() =>
                             {
                                 t.Thumbnail = bmpSmall;
-                                t.ThumbnailLarge = bmpLarge ?? bmpSmall;
+                                t.ThumbnailLarge = bmpSmall;
                                 // 若补全的是当前播放曲目，同步更新歌词上方的封面
                                 if (ReferenceEquals(t, CurrentTrack))
                                 {
@@ -1604,6 +1612,26 @@ namespace MusicPlayer.ViewModels
         /// <summary>专辑卡片进入可视树时加载该专辑首曲的封面。</summary>
         public void EnsureAlbumCover(AlbumGroup? album) => EnsureThumbnail(album?.FirstTrack);
 
+        /// <summary>页面切回歌曲列表、或列表滚到指定位置后，为可见区间补一次封面请求。
+        /// 曲库封面有内存预算（MediaLibraryService.ThumbBytesBudget），被淘汰的行回到可视区时
+        /// DataContextChanged 不一定触发，这里按索引窗口兜底重新请求。</summary>
+        public void EnsureThumbnailsAround(int index, int radius = 24)
+        {
+            var list = FilteredTracks;
+            if (list.Count == 0) return;
+            if (index < 0) index = 0;
+            int from = Math.Max(0, index - radius);
+            int to = Math.Min(list.Count - 1, index + radius);
+
+            List<Track>? need = null;
+            for (int i = from; i <= to; i++)
+            {
+                if (list[i].Thumbnail == null) (need ??= new List<Track>()).Add(list[i]);
+            }
+            if (need == null) return;
+            _ = Task.Run(() => MediaLibraryService.LoadThumbnailsAsync(need));
+        }
+
         /// <summary>扫描文件夹并创建歌单。歌单保存曲目路径列表并持久化。</summary>
         public async Task<Playlist?> AddFolderWithPlaylistAsync(string folderPath, string playlistName)
         {
@@ -1945,7 +1973,16 @@ namespace MusicPlayer.ViewModels
         }
 
         /// <summary>Navigation helper invoked by the sidebar buttons.</summary>
-        public void Navigate(AppPage page) => CurrentPage = page;
+        public void Navigate(AppPage page)
+        {
+            CurrentPage = page;
+            // 曲库封面有内存预算：切回专辑页时给被淘汰的卡片补一次请求（否则卡片会一直空白）
+            if (page == AppPage.Albums)
+            {
+                foreach (var a in Albums)
+                    if (a.FirstTrack?.Thumbnail == null) EnsureAlbumCover(a);
+            }
+        }
 
         public void TogglePlayPause() => _playback.TogglePlayPause();
 
@@ -1985,6 +2022,8 @@ namespace MusicPlayer.ViewModels
         private void OnTrackChanged(Track? track, BitmapImage? art, BitmapImage? artLarge)
         {
             CurrentTrack = track;
+            // 曲库封面预算：当前播放曲目的封面永不淘汰（见 MediaLibraryService.RegisterThumb）
+            MediaLibraryService.CurrentTrackForThumbBudget = track;
             // Index in the full Tracks list (what the playlist binds to), NOT the
             // playback queue index — they differ when playback started from an
             // album, whose queue is a subset. Reference equality is fine: AlbumGroup
@@ -2010,6 +2049,10 @@ namespace MusicPlayer.ViewModels
             Position = TimeSpan.Zero;
 
             TrackSwitched?.Invoke();
+
+            // 内存归因采样点：此时新曲目的地址解析/封面/歌词都已就绪，与上一行的差值
+            // 就是"切这一首歌"的真实增量（见 Services/MemDiag.cs）。
+            MemDiag.TrackSwitch(track, Tracks);
         }
 
         // 抑制重复通知：网络直链失效时播放服务会在看门狗（4s）超时后自愈重试同一首，
@@ -2290,9 +2333,41 @@ namespace MusicPlayer.ViewModels
         /// 标记对唱行：与更早的、不同 ttm:agent 的一行时间重叠时，把后开始的一行标记为对唱行。
         /// 仅影响显示字号（更小），行的独立性、滚动、抢唱和间奏判定都不变。
         /// </summary>
+        /// <summary>
+        /// 标记对唱副行：优先把非主角色（少数 agent）的所有歌词都视为对唱副行，
+        /// 这样两个角色先后接唱、即使时间不重叠，也能左右分列；仍保留时间重叠检测。
+        /// </summary>
         private static void MarkDuetSecondary(IReadOnlyList<LyricLine> lines)
         {
             foreach (var line in lines) line.IsDuetSecondary = false;
+            if (lines.Count == 0) return;
+
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            string? primaryAgent = null;
+            int bestCount = 0;
+            foreach (var line in lines)
+            {
+                if (string.IsNullOrEmpty(line.Agent)) continue;
+                counts.TryGetValue(line.Agent, out int n);
+                n++;
+                counts[line.Agent] = n;
+                if (n > bestCount)
+                {
+                    bestCount = n;
+                    primaryAgent = line.Agent;
+                }
+            }
+
+            // 先按角色分列：不是主角色的行一律靠右（含角色先后接唱、无时间重叠的情况）。
+            if (primaryAgent != null)
+            {
+                foreach (var line in lines)
+                {
+                    if (!string.IsNullOrEmpty(line.Agent) &&
+                        !string.Equals(line.Agent, primaryAgent, StringComparison.Ordinal))
+                        line.IsDuetSecondary = true;
+                }
+            }
 
             for (int i = 1; i < lines.Count; i++)
             {
@@ -2724,8 +2799,8 @@ namespace MusicPlayer.ViewModels
                     return;
                 }
                 CoverCache.Save(srcKey, trackId, bytes);
-                // 列表缩略图 256px；1024px 大图只给"当前播放曲目"，
-                // 否则启动时恢复的全部在线曲目会各自常驻一张约 4MB 的位图。
+                // 列表缩略图 256px；1024px 大图只放 ViewModel 的当前曲目字段，不写回 Track
+                // （否则每首在线歌常驻 4MB，见 MemDiag 日志）。
                 var bmpSmall = BytesToBitmapImage(bytes, 256);
                 bool isCurrent = ReferenceEquals(track, CurrentTrack);
                 var bmpLarge = isCurrent ? BytesToBitmapImage(bytes, 1024) : null;
@@ -2734,7 +2809,7 @@ namespace MusicPlayer.ViewModels
                     _ = App.Current?.Dispatcher.BeginInvoke(new Action(() =>
                     {
                         track.Thumbnail = bmpSmall;
-                        track.ThumbnailLarge = bmpLarge ?? bmpSmall;
+                        track.ThumbnailLarge = bmpSmall;
                         // 若补封面时该曲目正在播放，同步更新歌词上方的封面
                         if (ReferenceEquals(track, CurrentTrack))
                         {

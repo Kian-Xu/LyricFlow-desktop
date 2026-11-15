@@ -350,6 +350,11 @@ namespace MusicPlayer.Services
 
             var oldSource = _currentSource;
             _currentSource = null;
+            // 先断开播放器对旧源的引用，再释放旧源：否则 MediaPlayer 在赋值新源之前
+            // 一直持有一个已 Dispose 的 MediaSource，MF 拓扑会多留一份原生缓冲
+            // （实测连切歌曲后私有内存回落变慢）。此刻 _switchingSource 为 true，
+            // 由此产生的 MediaFailed 会被忽略，不会误判成直链失效。
+            try { _player.Source = null; } catch { /* 断开失败不影响后续换源 */ }
             oldSource?.Dispose();
 
             // ---- 根据 Track.SourceKind 解析 MediaSource ----
@@ -1156,8 +1161,10 @@ namespace MusicPlayer.Services
             catch { return null; }
         }
 
-        /// <summary>全屏封面大图的解码宽度：按最大可能封面逻辑像素 × DPI × 1.5 倍超采样，
-        /// 并封顶到源图原始像素宽（bytes 为 null 的 WinRT 回退分支跳过源宽读取）。</summary>
+        /// <summary>全屏封面大图的解码宽度：按最大可能封面逻辑像素 × DPI × 1.15 倍超采样，
+        /// 并封顶到源图原始像素宽（bytes 为 null 的 WinRT 回退分支跳过源宽读取）。
+        /// 原系数 1.5 会让 1920×1080@125% 解码到 1008px（4.1MB/张），而封面显示尺寸
+        /// 只有约 538 逻辑像素；1.15 仍保留超采样，但每张省下约 40% 的原生位图内存。</summary>
         private int LargeDecodeWidth(byte[]? bytes)
         {
             double dpi = 1;
@@ -1165,7 +1172,7 @@ namespace MusicPlayer.Services
             if (dpi <= 0) dpi = 1;
             double maxCover = 400;
             try { double v = MaxCoverWidthProvider?.Invoke() ?? 0; if (v > 0) maxCover = v; } catch { }
-            int target = Math.Max(320, (int)Math.Ceiling(maxCover * dpi * 1.5));
+            int target = Math.Max(320, (int)Math.Ceiling(maxCover * dpi * 1.15));
             int srcW = bytes != null ? GetSourcePixelWidth(bytes) : 0;
             if (srcW > 0) target = Math.Min(target, srcW);
             return target;

@@ -41,7 +41,7 @@ LyricFlowApp/
 ├─ Tools/
 │  ├─ TtmlFetcher/              AMLL TTML 歌词抓取 CLI
 │  └─ LRC tool/                 LRCX 歌词打轴工具（单文件 HTML）
-├─ samples/extensions/          JS 扩展示例（元数据 / 聚合搜索 / 搜索后端）
+├─ samples/extensions/          搜索后端模板（不含第三方平台接口）
 ├─ .trae/skills/publish-green/  绿色版打包脚本
 ├─ LyricFlow使用文档.md         面向用户的功能说明
 └─ musicPlayer.sln
@@ -112,17 +112,17 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 
 ## 九、扩展示例
 
-[`samples/extensions/`](samples/extensions/) 下提供三个默认禁用的示例：
+[`samples/extensions/`](samples/extensions/) 下当前只保留一个默认禁用的自建后端模板：
 
 | 示例 | 类型 | 说明 |
 | --- | --- | --- |
-| `metadata-public-api` | metadata | 为部分平台提供歌词 / 封面 |
-| `search-public-api` | metadata | 多平台聚合搜索 |
-| `search-backend-example` | search-backend | 自建搜索后端模板 |
+| `search-backend-example` | search-backend | 自建搜索后端接口模板，不含真实平台域名或接口实现 |
 
-将示例目录复制到 `%LocalAppData%\MusicPlayer\extensions\`，按需修改 `manifest.json` 并设置 `"enabled": true`，再在「设置 → 自定义源」中重新加载扩展。示例仅演示接口约定，第三方平台的可用性会随时变化，需自行验证与维护。
+将示例目录复制到 `%LocalAppData%\MusicPlayer\extensions\`，按需修改 `manifest.json` 并设置 `"enabled": true`，再在「设置 → 自定义源」中重新加载扩展。
 
-这些示例的接口/协议设计参考 **LX Music Desktop**（Apache-2.0），代码为面向 LyricFlow 的独立重写；来源、许可与平台说明见 [samples/extensions/README.md](samples/extensions/README.md)。
+> 原 `metadata-public-api` 和 `search-public-api` 包含第三方平台真实接口，已从仓库移除，不随源码分发；如自行实现，请自行评估并遵守各平台服务条款。
+
+该模板的接口设计参考 **LX Music Desktop**（Apache-2.0），代码为面向 LyricFlow 的独立重写；来源与许可说明见 [samples/extensions/README.md](samples/extensions/README.md)。
 
 ## 十、工具
 
@@ -156,4 +156,4 @@ dotnet run --project Tools/TtmlFetcher/TtmlFetcher.csproj -- 晴天 -a 周杰伦
 
 本项目采用 **Apache License 2.0**，完整许可证文本见 [LICENSE.txt](LICENSE.txt)。
 
-`samples/extensions` 中的示例扩展为接口/协议移植后的独立重写，其接口设计参考 **LX Music Desktop**（Apache-2.0）；来源与许可声明见 [samples/extensions/README.md](samples/extensions/README.md)。具体权利义务以 [LICENSE.txt](LICENSE.txt) 原文为准。
+`samples/extensions` 中的搜索后端模板为接口/协议移植后的独立重写，其接口设计参考 **LX Music Desktop**（Apache-2.0）；来源与许可声明见 [samples/extensions/README.md](samples/extensions/README.md)。具体权利义务以 [LICENSE.txt](LICENSE.txt) 原文为准。

@@ -22,6 +22,10 @@ window_state.txt
 .screenshots/
 .trae-html-share-packages/
 
+# ---- Samples containing unauthorized third-party endpoints (local only) ----
+samples/extensions/metadata-public-api/
+samples/extensions/search-public-api/
+
 # ---- OS junk ----
 Thumbs.db
 Desktop.ini

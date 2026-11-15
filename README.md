@@ -141,4 +141,6 @@ dotnet run --project Tools/TtmlFetcher/TtmlFetcher.csproj -- 晴天 -a 周杰伦
 
 ## 许可证
 
-本仓库暂未添加 `LICENSE` 文件；在明确许可证之前，默认保留所有权利。如需开源分发，请先补充许可证。
+本项目采用 **GNU Affero General Public License v3.0（AGPL-3.0）**，完整许可证文本见 [LICENSE.txt](LICENSE.txt)。
+
+AGPL-3.0 是强 copyleft 许可证；分发修改版或通过网络向用户提供服务时，需按许可证要求提供 Corresponding Source。具体权利义务以 [LICENSE.txt](LICENSE.txt) 原文为准。

@@ -32,6 +32,10 @@ namespace MusicPlayer.Services
         private static readonly TimeSpan TtmlTtl = TimeSpan.FromDays(30);
         private static readonly TimeSpan MissTtl = TimeSpan.FromDays(4);
 
+        /// <summary>TTML 磁盘缓存目录。命令行工具需要它在离线时按歌名/歌手反查已缓存的歌词；
+        /// 文件名是缓存键的 SHA256，反查只能靠读取文件内的 amll:meta。</summary>
+        public static string CacheDirectory => CacheDir;
+
         private static HttpClient CreateHttp()
         {
             var c = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };

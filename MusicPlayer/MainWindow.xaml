@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:services="clr-namespace:MusicPlayer.Services"
         xmlns:controls="clr-namespace:MusicPlayer.Controls"
+        xmlns:models="clr-namespace:MusicPlayer.Models"
         xmlns:sys="clr-namespace:System;assembly=System.Runtime"
         Title="LyricFlow 音律画壁" Height="870" Width="1440"
         MinWidth="1060" MinHeight="700"
@@ -216,6 +217,50 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- 设置页左侧目录：轻量文字按钮，悬浮淡入高亮；选中态（强调色文字+浅底）由代码设置。 -->
+        <Style x:Key="SettingsTocButton" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="bg" CornerRadius="7" Background="{TemplateBinding Background}" />
+                            <Border x:Name="hoverBg" CornerRadius="7" Background="{DynamicResource HoverStrongBrush}"
+                                    Opacity="0" IsHitTestVisible="False" />
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <!-- 强调色圆角勾选框：18x18 圆角矩形，未选中为浅底细描边，选中后填充强调色并显示白色对勾。 -->
         <Style x:Key="AccentCheckBox" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand" />
@@ -254,9 +299,12 @@
             </Setter>
         </Style>
     </Window.Resources>
-    <Grid>
+    <!-- 窗口内容根：背景层与页面共用同一坐标系（封面渐变/图片背景按此尺寸铺满） -->
+    <Grid x:Name="BackdropRoot">
     <!-- 自定义图片背景：位于 RootGrid 之下，透明度由后台 ApplyBackgroundImage 写入 -->
     <Border x:Name="BgImageLayer" Panel.ZIndex="-1" Visibility="Collapsed" IsHitTestVisible="False" />
+    <!-- 封面颜色：当前封面色 + 高 60% 饱和度的同色，组合成双色渐变 -->
+    <Border x:Name="CoverGradientLayer" Panel.ZIndex="-1" Visibility="Collapsed" IsHitTestVisible="False" />
     <Grid x:Name="RootGrid" Margin="17">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -396,7 +444,7 @@
                     <Button x:Name="NavSettingsBtn" Style="{StaticResource NavButton}" Click="Nav_Click" Tag="Settings">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="{StaticResource SettingsIcon}" Width="18" Height="18" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <TextBlock x:Name="NavSettingsText" Text="设置" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <TextBlock x:Name="NavSettingsText" Text="软件设置" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </StackPanel>
                     </Button>
                     </StackPanel>
@@ -640,7 +688,7 @@
                                 <!-- 歌曲右键菜单：自绘 Popup（AllowsTransparency 保证圆角透明）。歌曲列表与歌单列表共用。 -->
                                 <Popup x:Name="TrackContextPopup" AllowsTransparency="True" StaysOpen="False"
                                        PlacementTarget="{Binding ElementName=Playlist}" Placement="MousePoint">
-                                    <Border CornerRadius="8" Background="{DynamicResource CardBrush}"
+                                    <Border CornerRadius="8" Background="{DynamicResource DialogSurfaceBrush}"
                                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="4">
                                         <Border.Effect>
                                             <DropShadowEffect Color="#000000" Opacity="0.14" BlurRadius="14" ShadowDepth="1" />
@@ -1530,7 +1578,7 @@
                         <!-- 输入时的预搜索结果下拉（只显示当前平台前几条，点击后按该歌名搜索完整结果） -->
                         <Popup x:Name="OnlineSuggestPopup" Grid.Row="0" Placement="Bottom"
                                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-                            <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            <Border Background="{DynamicResource DialogSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
                                     BorderThickness="1" CornerRadius="10" Padding="4" MinWidth="360"
                                     Width="{Binding ActualWidth, ElementName=OnlineSearchBorder}">
                                 <Border.Effect>
@@ -1558,7 +1606,7 @@
                                                                 <Setter TargetName="bg" Property="Background" Value="{DynamicResource HoverBrush}" />
                                                             </Trigger>
                                                             <Trigger Property="IsSelected" Value="True">
-                                                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource SubtleBrush}" />
+                                                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource DialogSubtleBrush}" />
                                                             </Trigger>
                                                         </ControlTemplate.Triggers>
                                                     </ControlTemplate>
@@ -1692,12 +1740,34 @@
                     <Border.RenderTransform>
                         <TranslateTransform X="-10" />
                     </Border.RenderTransform>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" services:SmoothScroll.IsEnabled="True">
-                    <StackPanel Margin="28,24">
-                        <TextBlock Text="设置" FontSize="29" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,20" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="144" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 设置目录：点击跳转到对应分区，滚动时自动高亮当前分区 -->
+                        <Border Grid.Column="0" CornerRadius="8" Background="{DynamicResource SubtleBrush}"
+                                Margin="16,24,0,24" Padding="8" VerticalAlignment="Top">
+                            <StackPanel>
+                                <TextBlock Text="目录" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="8,4,0,8" />
+                                <Button x:Name="SettingsTocAppearance" Style="{StaticResource SettingsTocButton}" Content="外观" Tag="appearance" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocLibrary" Style="{StaticResource SettingsTocButton}" Content="音乐库" Tag="library" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocSources" Style="{StaticResource SettingsTocButton}" Content="自定义源" Tag="sources" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocExtensions" Style="{StaticResource SettingsTocButton}" Content="扩展模块" Tag="extensions" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocSmtc" Style="{StaticResource SettingsTocButton}" Content="SMTC设置" Tag="smtc" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocShare" Style="{StaticResource SettingsTocButton}" Content="歌曲信息共享" Tag="share" Click="SettingsToc_Click" />
+                                <Button x:Name="SettingsTocAbout" Style="{StaticResource SettingsTocButton}" Content="关于" Tag="about" Click="SettingsToc_Click" />
+                            </StackPanel>
+                        </Border>
+
+                        <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto"
+                                      services:SmoothScroll.IsEnabled="True" ScrollChanged="SettingsScroll_ScrollChanged">
+                    <StackPanel x:Name="SettingsContent" Margin="20,24,20,24">
+                        <TextBlock x:Name="SettingsPageTitle" Text="设置" FontSize="29" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,20" />
 
                         <!-- ===== 外观 ===== -->
-                        <TextBlock Text="外观" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
+                        <TextBlock x:Name="SettingsSectionAppearance" Text="外观" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
 
                         <Grid Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
@@ -1706,11 +1776,12 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,24,0">
                                 <TextBlock Text="主题" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="软件界面颜色。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                <TextBlock Text="浅色、深色，或跟随 Windows 系统。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <ToggleButton x:Name="ThemeLightBtn" Content="浅色" Style="{StaticResource SegmentToggle}" Click="ThemeLight_Click" />
                                 <ToggleButton x:Name="ThemeDarkBtn" Content="深色" Style="{StaticResource SegmentToggle}" Margin="8,0,0,0" Click="ThemeDark_Click" />
+                                <ToggleButton x:Name="ThemeSystemBtn" Content="跟随系统" Style="{StaticResource SegmentToggle}" Margin="8,0,0,0" Click="ThemeSystem_Click" />
                             </StackPanel>
                         </Grid>
 
@@ -1722,7 +1793,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,24,0">
                                 <TextBlock Text="背景样式" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="纯色主题；封面主色染色，强调色；图片背景。"
+                                <TextBlock Text="纯色主题；封面双色渐变；图片背景。"
                                            FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
                             <ComboBox Grid.Column="1" x:Name="BgStyleCombo" Style="{StaticResource RoundedComboBox}"
@@ -1841,6 +1912,74 @@
                             </Grid>
                         </Grid>
 
+                        <!-- 图片背景的组件透明度：与封面颜色模式独立 -->
+                        <Grid Margin="0,0,0,18">
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding BackgroundStyle}" Value="image">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,24,0">
+                                <TextBlock Text="组件透明度" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="图片背景模式下卡片、歌词和播放栏背景的透明度；数值越大越透明。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <Grid Grid.Column="1" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Slider Grid.Column="0" Minimum="0" Maximum="80" TickFrequency="1" IsSnapToTickEnabled="True"
+                                        Value="{Binding ImageComponentOpacity, Converter={StaticResource InversePct}, Mode=TwoWay}"
+                                        VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding ImageComponentOpacity, Converter={StaticResource InversePct}, StringFormat={}{0}%}"
+                                           FontSize="15" MinWidth="44" TextAlignment="Right" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondary}" Margin="12,0,0,0" />
+                            </Grid>
+                        </Grid>
+
+                        <!-- 组件背景透明度：仅封面颜色模式显示 -->
+                        <Grid Margin="0,0,0,18">
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding BackgroundStyle}" Value="cover">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,24,0">
+                                <TextBlock Text="组件透明度" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="封面颜色模式下卡片、歌词和播放栏背景的透明度；数值越大越透明。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <Grid Grid.Column="1" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Slider Grid.Column="0" Minimum="0" Maximum="50" TickFrequency="1" IsSnapToTickEnabled="True"
+                                        Value="{Binding CoverComponentOpacity, Converter={StaticResource InversePct}, Mode=TwoWay}"
+                                        VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding CoverComponentOpacity, Converter={StaticResource InversePct}, StringFormat={}{0}%}"
+                                           FontSize="15" MinWidth="44" TextAlignment="Right" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondary}" Margin="12,0,0,0" />
+                            </Grid>
+                        </Grid>
+
                         <Grid Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="260" />
@@ -1863,17 +2002,24 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,24,0">
-                                <TextBlock Text="优先使用 TTML 歌词" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="从 AMLL TTML 数据库搜索逐字与翻译歌词。找不到时按顺序回退。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                <TextBlock Text="歌词来源" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="在线 TTML 优先；逐行 LRC 不覆盖本地逐字歌词。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
-                            <ToggleButton Grid.Column="1" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                          IsChecked="{Binding PreferTtmlLyrics, Mode=TwoWay}" ToolTip="所有歌曲优先使用 AMLL TTML 数据库歌词" />
+                            <ComboBox Grid.Column="1" Width="200" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      Style="{StaticResource RoundedComboBox}"
+                                      SelectedValue="{Binding LyricsSourceMode, Mode=TwoWay}"
+                                      SelectedValuePath="Tag"
+                                      ToolTip="在线 TTML 优先；逐行 LRC 不覆盖本地逐字歌词">
+                                <ComboBoxItem Tag="{x:Static models:LyricsSourceMode.OnlineFirst}" Content="在线 TTML 优先" />
+                                <ComboBoxItem Tag="{x:Static models:LyricsSourceMode.LocalFirst}" Content="本地优先" />
+                                <ComboBoxItem Tag="{x:Static models:LyricsSourceMode.LocalOnly}" Content="仅本地" />
+                            </ComboBox>
                         </Grid>
 
                         <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
 
                         <!-- ===== 音乐库 ===== -->
-                        <TextBlock Text="音乐库" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
+                        <TextBlock x:Name="SettingsSectionLibrary" Text="音乐库" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
 
                         <Grid Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
@@ -1973,7 +2119,7 @@
 
                         <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
 
-                        <Grid Margin="0,0,0,18">
+                        <Grid x:Name="SettingsSectionSources" Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -1992,7 +2138,7 @@
                         <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
 
                         <!-- 扩展模块：搜索后端 / 歌词封面兜底，全部由用户自行安装，程序本体不内置 -->
-                        <Grid Margin="0,0,0,18">
+                        <Grid x:Name="SettingsSectionExtensions" Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="260" />
                                 <ColumnDefinition Width="*" />
@@ -2042,7 +2188,7 @@
 
                         <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
 
-                        <TextBlock Text="SMTC设置" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
+                        <TextBlock x:Name="SettingsSectionSmtc" Text="SMTC设置" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
 
                         <Grid Margin="0,0,0,18">
                             <Grid.ColumnDefinitions>
@@ -2053,7 +2199,7 @@
                                 <TextBlock Text="延迟调节" FontSize="14" FontWeight="SemiBold" />
                                 <TextBlock Text="仅作用于SMTC显示的歌词。" FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
-                            <Border Grid.Column="1" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" CornerRadius="8" Padding="20,16" VerticalAlignment="Top">
+                            <Border Grid.Column="1" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" CornerRadius="8" Padding="16,14" VerticalAlignment="Top">
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                     <TextBlock Text="提前" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
@@ -2115,7 +2261,43 @@
 
                         <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
 
-                        <TextBlock Text="关于" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
+                        <TextBlock x:Name="SettingsSectionShare" Text="歌曲信息共享" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
+
+                        <Grid Margin="0,0,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,24,0">
+                                <TextBlock Text="本地 HTTP 服务" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="共享当前歌曲的标题、艺术家、专辑与歌词，供壁纸等软件读取。"
+                                           FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="1" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                          IsChecked="{Binding NowPlayingServerEnabled, Mode=TwoWay}" ToolTip="开启或关闭本地歌曲信息共享" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,24,0">
+                                <TextBlock Text="数据地址" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="供其他软件读取；nowplaying.html 是配套接收页面。"
+                                           FontSize="15" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding NowPlayingServerUrl}" FontSize="13"
+                                           Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource AppFontFamily}" />
+                                <TextBlock Text="{Binding NowPlayingServerStatusText}" FontSize="13"
+                                           Foreground="{DynamicResource TextSecondary}" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,22" />
+
+                        <TextBlock x:Name="SettingsSectionAbout" Text="关于" FontSize="20" FontFamily="{StaticResource LyricFontHeavy}" Margin="0,0,0,14" />
 
                         <StackPanel Margin="0,0,0,14">
                             <TextBlock Text="特色功能 · 在壁纸看歌词" FontSize="14" FontWeight="SemiBold" />
@@ -2143,7 +2325,8 @@
                                     Click="DeveloperBlog_Click" ToolTip="在默认浏览器中打开" />
                         </Grid>
                     </StackPanel>
-                    </ScrollViewer>
+                        </ScrollViewer>
+                    </Grid>
                 </Border>
 
             </Grid>
@@ -2353,9 +2536,12 @@
         </Border>
     </Grid>
 
+    <!-- ===== 内置弹窗 =====
+         弹窗卡片与内部输入框统一使用不透明的 DialogSurfaceBrush / DialogSubtleBrush，
+         不受「组件透明度」与背景样式影响（黑色遮罩仍按原样保留），避免背景内容透出弹窗。 -->
     <!-- 播放列表弹窗：50% 黑色遮罩 + 白色圆角列表（内置弹窗，非系统窗口） -->
     <Grid x:Name="PlaylistOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="100">
-        <Border Width="550" MaxHeight="640" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="550" MaxHeight="640" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center">
             <Grid>
                 <Grid.RowDefinitions>
@@ -2465,7 +2651,7 @@
 
     <!-- 新建歌单弹窗：50% 黑色遮罩 + 白色圆角卡片 -->
     <Grid x:Name="CreatePlaylistOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="100">
-        <Border Width="560" MaxHeight="620" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="560" MaxHeight="620" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,20">
             <Grid>
                 <Grid.RowDefinitions>
@@ -2483,7 +2669,7 @@
                 <!-- 歌单名称（可编辑） -->
                 <StackPanel Grid.Row="1" Margin="0,0,0,14">
                     <TextBlock Text="歌单名称" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8" />
-                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
+                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
                         <TextBox x:Name="CreatePlaylistNameBox" FontSize="13" BorderThickness="0" Background="Transparent"
                                  VerticalContentAlignment="Center" Padding="0,8" CaretBrush="{DynamicResource AccentBrush}" />
                     </Border>
@@ -2496,6 +2682,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="来源" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
                     <ComboBox Grid.Column="1" x:Name="CreatePlaylistFolderCombo" Style="{StaticResource RoundedComboBox}"
+                              Background="{DynamicResource DialogSubtleBrush}"
                               SelectionChanged="CreatePlaylistFolder_Changed" />
                 </Grid>
 
@@ -2509,6 +2696,17 @@
                     <ListView x:Name="CreatePlaylistSongList" SelectionMode="Extended" AlternationCount="2"
                               SelectionChanged="CreatePlaylistSelection_Changed" BorderThickness="0" Padding="0"
                               ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListView.ItemContainerStyle>
+                            <!-- 弹窗内的交替行改用不透明的弹窗次级面：
+                                 半透明的 AltRowBrush 在实心弹窗上会明显发暗/发白 -->
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource {x:Type ListViewItem}}">
+                                <Style.Triggers>
+                                    <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                        <Setter Property="Background" Value="{DynamicResource DialogAltRowBrush}" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
                                 <Grid>
@@ -2535,7 +2733,7 @@
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Grid>
-                                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
+                                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
                                     <Border x:Name="hoverBg" CornerRadius="8" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
                                 </Grid>
@@ -2568,7 +2766,7 @@
 
     <!-- 添加文件夹弹窗：50% 黑色遮罩 + 白色圆角卡片（尺寸 520x380，与原窗口一致） -->
     <Grid x:Name="AddFolderOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="100">
-        <Border Width="520" Height="380" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="520" Height="380" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center">
             <Grid Margin="24,20">
                 <Grid.RowDefinitions>
@@ -2589,7 +2787,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
+                        <Border Grid.Column="0" CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
                             <TextBlock x:Name="AddFolderFolderText" Text="未选择文件夹" VerticalAlignment="Center" FontSize="13"
                                        Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Padding="0,8" />
                         </Border>
@@ -2604,7 +2802,7 @@
                 <!-- 歌单名称输入 -->
                 <StackPanel Grid.Row="4" x:Name="AddFolderNamePanel">
                     <TextBlock Text="歌单名称" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8" />
-                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
+                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="10,0">
                         <TextBox x:Name="AddFolderNameBox" FontSize="13" BorderThickness="0" Background="Transparent"
                                  VerticalContentAlignment="Center" Padding="0,8" CaretBrush="{DynamicResource AccentBrush}" />
                     </Border>
@@ -2621,7 +2819,7 @@
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Grid>
-                                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
+                                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
                                     <Border x:Name="hoverBg" CornerRadius="8" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
                                 </Grid>
@@ -2654,7 +2852,7 @@
 
     <!-- 自定义源管理弹窗：与其它弹窗一致的灰色遮罩 + 居中卡片 + 右上角关闭按钮 -->
     <Grid x:Name="CustomSourceOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="100">
-        <Border Width="480" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="480" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center">
             <Grid Margin="24,20">
                 <Grid.RowDefinitions>
@@ -2761,6 +2959,7 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                         <TextBlock Text="音源" Width="40" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
                         <ComboBox Width="200" Style="{StaticResource RoundedComboBox}"
+                                  Background="{DynamicResource DialogSubtleBrush}"
                                   ItemsSource="{Binding MusicSources}"
                                   SelectedItem="{Binding SelectedOnlineSource}">
                             <ComboBox.ItemTemplate>
@@ -2777,7 +2976,7 @@
 
     <!-- 通用确认/提示弹窗：50% 黑色遮罩 + 白色圆角卡片 -->
     <Grid x:Name="ConfirmOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="101">
-        <Border Width="360" CornerRadius="14" Background="{DynamicResource CardBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,22">
+        <Border Width="360" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,22">
             <StackPanel>
                 <TextBlock x:Name="ConfirmTitle" Text="提示" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
                 <TextBlock x:Name="ConfirmMessage" Text="" FontSize="14" TextWrapping="Wrap"
@@ -2788,7 +2987,7 @@
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Grid>
-                                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}"
+                                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}"
                                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
                                     <Border x:Name="hoverBg" CornerRadius="8" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
@@ -2822,13 +3021,13 @@
 
     <!-- 从 URL 导入音源弹窗：50% 黑色遮罩 + 圆角卡片，无系统标题栏 -->
     <Grid x:Name="ImportUrlOverlay" Background="#80000000" Visibility="Collapsed" Panel.ZIndex="102">
-        <Border Width="520" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="520" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,20">
             <StackPanel>
                 <TextBlock Text="从 URL 导入" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,14" />
                 <TextBlock Text="输入脚本链接：" FontSize="13"
                            Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10" />
-                <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="0" Padding="10,0">
                     <TextBox x:Name="ImportUrlBox" FontSize="13" BorderThickness="0" Background="Transparent"
                              VerticalContentAlignment="Center" Padding="0,8" CaretBrush="{DynamicResource AccentBrush}"
@@ -2842,7 +3041,7 @@
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Grid>
-                                    <Border CornerRadius="8" Background="{DynamicResource SubtleBrush}"
+                                    <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}"
                                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
                                     <Border x:Name="hoverBg" CornerRadius="8" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
@@ -2876,13 +3075,13 @@
 
     <!-- 首次启动的用户协议：只显示一次，需等待倒计时结束且阅读到底部才能确认 -->
     <Grid x:Name="WelcomeOverlay" Background="#CC000000" Visibility="Collapsed" Panel.ZIndex="200">
-        <Border Width="860" MaxHeight="780" CornerRadius="14" Background="{DynamicResource CardBrush}"
+        <Border Width="860" MaxHeight="780" CornerRadius="14" Background="{DynamicResource DialogSurfaceBrush}"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28,24">
             <StackPanel>
                 <TextBlock Text="欢迎使用 LyricFlow 音律画壁" FontSize="20" FontWeight="Bold" />
                 <TextBlock Text="首次使用，请阅读并同意以下用户协议与免责声明" FontSize="13"
                            Foreground="{DynamicResource TextSecondary}" Margin="0,6,0,0" />
-                <Border CornerRadius="10" Background="{DynamicResource SubtleBrush}" Margin="0,16,0,0" Padding="16,12">
+                <Border CornerRadius="10" Background="{DynamicResource DialogSubtleBrush}" Margin="0,16,0,0" Padding="16,12">
                     <ScrollViewer x:Name="AgreementScroll" Height="380" VerticalScrollBarVisibility="Auto"
                                   ScrollChanged="AgreementScroll_ScrollChanged">
                         <StackPanel>

@@ -138,6 +138,14 @@ powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\pub
 dotnet run --project Tools/TtmlFetcher/TtmlFetcher.csproj -- 晴天 -a 周杰伦
 ```
 
+在线搜不到时（断网、限流，或手敲的歌名带 `(feat. …)` 之类后缀与缓存键不一致），加 `-c` / `--from-cache` 改为从本地缓存导出主程序已经缓存过的 TTML：
+
+```powershell
+ttmlfetch 水龙吟(feat. 优素) -a HOYO-MiX -c
+```
+
+缓存反查按 `amll:meta` 里的曲名 / 歌手做模糊匹配（忽略大小写、空格、标点，并自动退化掉括号与 `feat.` 后缀），命中后会打印实际命中的曲名、歌手、专辑与缓存日期，便于核对是否选错版本。缓存目录为 `%LocalAppData%\LyricFlow\amll`。
+
 ### LRCX 工具
 
 直接用浏览器打开 `Tools/LRC tool/LRCX-tool.html`，用于制作和校对 LRCX 逐字歌词；同目录的 `demo.lrcx` 为格式示例。

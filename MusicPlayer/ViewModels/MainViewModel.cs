@@ -15,9 +15,11 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using MusicPlayer.Models;
 using MusicPlayer.Services;
 using MusicPlayer.Services.Lx;
+using LyricsMode = MusicPlayer.Models.LyricsSourceMode;
 
 namespace MusicPlayer.ViewModels
 {
@@ -474,19 +476,77 @@ namespace MusicPlayer.ViewModels
 
         // ---- 外观：主题 / 强调色 / 封面主色染色 ----
 
+        private AppThemeMode _themeMode = AppThemeMode.Light;
         private bool _themeDark;
-        /// <summary>深色主题开关（false = 浅色）。</summary>
+
+        /// <summary>主题模式：浅色 / 深色 / 跟随系统。</summary>
+        public AppThemeMode ThemeMode
+        {
+            get => _themeMode;
+            set
+            {
+                if (!SetField(ref _themeMode, value)) return;
+                ApplyThemeMode();
+                // 模式变化即使最终明暗不变，也要让设置页按钮重新同步。
+                AppearanceChanged?.Invoke();
+                SaveUiState();
+            }
+        }
+
+        /// <summary>当前实际生效的主题（System 模式下由系统解析得到）。</summary>
         public bool ThemeDark
         {
             get => _themeDark;
-            set
+            set => ThemeMode = value ? AppThemeMode.Dark : AppThemeMode.Light;
+        }
+
+        private bool ApplyThemeMode()
+        {
+            bool dark = _themeMode switch
             {
-                if (SetField(ref _themeDark, value))
-                {
-                    AppearanceChanged?.Invoke();
-                    SaveUiState();
-                }
+                AppThemeMode.Dark => true,
+                AppThemeMode.System => IsSystemDark(),
+                _ => false
+            };
+            if (_themeDark == dark) return false;
+            _themeDark = dark;
+            Raise(nameof(ThemeDark));
+            return true;
+        }
+
+        /// <summary>Windows 设置 → 个性化 → 颜色：AppsUseLightTheme=0 表示深色。</summary>
+        private static bool IsSystemDark()
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
             }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>系统主题变化时，如果当前是“跟随系统”则重新解析。</summary>
+        public void RefreshSystemTheme()
+        {
+            if (_themeMode != AppThemeMode.System) return;
+            if (ApplyThemeMode()) AppearanceChanged?.Invoke();
+        }
+
+        private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category != UserPreferenceCategory.General &&
+                e.Category != UserPreferenceCategory.VisualStyle)
+                return;
+
+            var app = Application.Current;
+            if (app?.Dispatcher != null)
+                app.Dispatcher.BeginInvoke(new Action(RefreshSystemTheme));
+            else
+                RefreshSystemTheme();
         }
 
         private string _accentHex = ThemeService.DefaultAccentHex;
@@ -570,6 +630,48 @@ namespace MusicPlayer.ViewModels
         public const double MinBackgroundOpacity = 0.1;
         public const double MaxBackgroundOpacity = 1.0;
 
+        private double _coverComponentOpacity = 0.8;
+        /// <summary>封面颜色模式下组件背景的透明度（0.5–1，默认 0.8）。</summary>
+        public double CoverComponentOpacity
+        {
+            get => _coverComponentOpacity;
+            set
+            {
+                double v = Math.Clamp(value, MinCoverComponentOpacity, MaxCoverComponentOpacity);
+                if (Math.Abs(_coverComponentOpacity - v) < 0.001) return;
+                _coverComponentOpacity = v;
+                Raise(nameof(CoverComponentOpacity));
+                AppearanceChanged?.Invoke();
+                SaveUiState();
+            }
+        }
+
+        public const double MinCoverComponentOpacity = 0.5;
+        public const double MaxCoverComponentOpacity = 1.0;
+
+        private double _imageComponentOpacity = 0.8;
+        /// <summary>图片背景模式下组件背景的透明度（独立于封面颜色模式）。</summary>
+        public double ImageComponentOpacity
+        {
+            get => _imageComponentOpacity;
+            set
+            {
+                double v = Math.Clamp(value, MinImageComponentOpacity, MaxImageComponentOpacity);
+                if (Math.Abs(_imageComponentOpacity - v) < 0.001) return;
+                _imageComponentOpacity = v;
+                Raise(nameof(ImageComponentOpacity));
+                AppearanceChanged?.Invoke();
+                SaveUiState();
+            }
+        }
+
+        public const double MinImageComponentOpacity = 0.2;
+        public const double MaxImageComponentOpacity = 1.0;
+
+        /// <summary>当前背景样式实际使用的组件透明度。</summary>
+        public double EffectiveComponentOpacity =>
+            _backgroundStyle == "image" ? _imageComponentOpacity : _coverComponentOpacity;
+
         /// <summary>图片背景（路径/透明度）变化时触发，UI 层据此重建背景画刷。</summary>
         public event Action? BackgroundImageChanged;
 
@@ -624,6 +726,45 @@ namespace MusicPlayer.ViewModels
             }
         }
 
+        // ---- 本地歌曲信息端口 ----
+
+        private readonly NowPlayingShareState _shareState = new();
+        private readonly NowPlayingServer _nowPlayingServer;
+
+        public const int NowPlayingServerPort = NowPlayingServer.DefaultPort;
+
+        /// <summary>本地歌曲信息端口的访问地址（仅本机可访问）。</summary>
+        public string NowPlayingServerUrl => $"http://127.0.0.1:{NowPlayingServerPort}/";
+
+        private bool _nowPlayingServerEnabled = true;
+        /// <summary>是否在本机端口上共享当前歌曲信息（标题/艺术家/专辑/歌词），供壁纸等外部程序读取。</summary>
+        public bool NowPlayingServerEnabled
+        {
+            get => _nowPlayingServerEnabled;
+            set
+            {
+                if (!SetField(ref _nowPlayingServerEnabled, value)) return;
+                SaveUiState();
+                if (value)
+                {
+                    StartNowPlayingServer();
+                }
+                else
+                {
+                    _nowPlayingServer.Stop();
+                    NowPlayingServerStatusText = "已关闭";
+                }
+            }
+        }
+
+        private string _nowPlayingServerStatusText = "";
+        /// <summary>端口服务的运行状态（运行中 / 启动失败原因）。</summary>
+        public string NowPlayingServerStatusText
+        {
+            get => _nowPlayingServerStatusText;
+            private set => SetField(ref _nowPlayingServerStatusText, value);
+        }
+
         private bool _smtcLyricsEnabled = true;
         /// <summary>是否在系统媒体播放控件（SMTC）上显示当前歌词行。关闭后 SMTC 显示真实艺术家。</summary>
         public bool SmtcLyricsEnabled
@@ -651,32 +792,39 @@ namespace MusicPlayer.ViewModels
             }
         }
 
-        private bool _preferTtmlLyrics = true;
-        /// <summary>是否优先从 AMLL TTML Database 获取歌词（本地/在线歌曲都适用）。
-        /// 优先级：在线 TTML → 本地 TTML → 增强 LRC → 普通 LRC。
-        /// 关闭时把已被 AMLL 歌词覆盖的曲目恢复为覆盖前的歌词；重新开启时立即为当前曲目补抓。</summary>
-        public bool PreferTtmlLyrics
+        private LyricsMode _lyricsSourceMode = LyricsMode.OnlineFirst;
+        /// <summary>歌词来源优先级。在线 TTML 优先：AMLL 在线 TTML > 本地 TTML/逐字歌词，
+        /// LRCLIB 逐行 LRC 只在本地没有歌词或只有普通 LRC 时使用；
+        /// 本地优先：本地有歌词时用本地，没有时才在线补全；仅本地：不请求在线歌词。
+        /// 无时间轴的 plain 歌词不参与自动兜底。</summary>
+        public LyricsMode LyricsSourceMode
         {
-            get => _preferTtmlLyrics;
+            get => _lyricsSourceMode;
             set
             {
-                if (!SetField(ref _preferTtmlLyrics, value)) return;
+                if (!SetField(ref _lyricsSourceMode, value)) return;
                 SaveUiState();
-                if (value)
+
+                if (value == LyricsMode.OnlineFirst)
                 {
-                    // 重新开启：关闭时清空过尝试记录，这里立即为当前曲目补抓一次，
-                    // 其余曲目按原有懒加载流程在播放到时抓取。
+                    // 切回在线优先：当前曲目立即补抓一次；其余曲目播放到时再抓。
                     var t = CurrentTrack;
-                    if (t != null) _ = TryApplyAmllLyricsAsync(t);
+                    if (t != null) _ = TryApplyOnlineLyricsAsync(t);
+                    return;
                 }
-                else
+
+                // 本地优先/仅本地：先恢复被 AMLL 覆盖前的本地歌词，再按需补在线。
+                RevertOnlineLyrics();
+                if (value == LyricsMode.LocalFirst)
                 {
-                    RevertAmllLyrics();
+                    var t = CurrentTrack;
+                    if (t != null && ShouldUseOnlineLyrics(t))
+                        _ = TryApplyOnlineLyricsAsync(t);
                 }
             }
         }
 
-        // AMLL 歌词请求按 Track 实例去重：同一首歌只尝试一次（成功/失败都不再重复）。
+        // AMLL/LRCLIB 在线歌词请求按 Track 实例去重：同一首歌只尝试一次（成功/失败都不再重复）。
         private readonly object _amllGate = new();
         private readonly HashSet<Track> _amllInFlight = new();
         private readonly HashSet<Track> _amllTried = new();
@@ -806,6 +954,9 @@ namespace MusicPlayer.ViewModels
         public MainViewModel(PlaybackService playback)
         {
             _playback = playback;
+            _nowPlayingServer = new NowPlayingServer(_shareState);
+            // 跟随系统主题：Windows 个性化颜色变化时刷新实际明暗。
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             // 内存归因诊断：把 ViewModel 侧的缓存规模提供给 MemDiag（每次切歌记一行日志）
             MemDiag.VmStatsProvider = () => new MemDiag.VmStats(
                 _localLyricsLru.Count, _amllOriginalLyrics.Count, _amllTried.Count, _amllApplied.Count,
@@ -1004,25 +1155,19 @@ namespace MusicPlayer.ViewModels
                                 bytes = Convert.FromBase64String(cv); // 纯 base64
                             CoverCache.Save(srcKey ?? "unknown", trackId ?? "unknown", bytes); // 模块 H：落盘缓存
                         }
-                        // 列表缩略图 256px；大图只解码给"当前曲目"的 ViewModel 字段，
-                        // 不再写回 Track：实测每首在线歌会因此常驻一张 4MB 的 1024px 位图
-                        // （MemDiag 的 covers large 每首 +4.0MB），40 首就是 160MB。
-                        // 列表行 40px、专辑卡片 144px，256px 足够；全屏封面由播放服务另行解码。
+                        // 列表缩略图 256px；大图只解码给"当前曲目"，并且播放服务已经解好全屏大图时
+                        // 不再重复解（否则同一首歌同时驻留 1024 与 773 两张，见 MemDiag 的 art/large）。
                         var bmpSmall = BytesToBitmapImage(bytes, 256);
                         bool isCurrent = ReferenceEquals(t, CurrentTrack);
-                        var bmpLarge = isCurrent ? BytesToBitmapImage(bytes, 1024) : null;
+                        bool needLarge = isCurrent && (AlbumArtLarge == null || AlbumArtLarge.PixelWidth < 512);
+                        var bmpLarge = needLarge ? BytesToBitmapImage(bytes, 1024) : null;
                         if (bmpSmall != null)
                         {
                             _ = App.Current?.Dispatcher.BeginInvoke(new Action(() =>
                             {
                                 t.Thumbnail = bmpSmall;
                                 t.ThumbnailLarge = bmpSmall;
-                                // 若补全的是当前播放曲目，同步更新歌词上方的封面
-                                if (ReferenceEquals(t, CurrentTrack))
-                                {
-                                    AlbumArtLarge = bmpLarge ?? bmpSmall;
-                                    AlbumArt = bmpLarge ?? bmpSmall;
-                                }
+                                ApplyOnlineCoverToCurrent(t, bmpSmall, bmpLarge);
                             }));
                         }
                     }
@@ -1037,10 +1182,10 @@ namespace MusicPlayer.ViewModels
                 {
                     // 优先 AMLL TTML：命中并成功解析时忽略音源自带歌词；
                     // AMLL 已生效时也不再让后到的音源歌词覆盖逐字/译文。
-                    if (t.SourceKind == TrackSourceKind.OnlineMusic && PreferTtmlLyrics)
+                    if (t.SourceKind == TrackSourceKind.OnlineMusic && LyricsSourceMode != LyricsMode.LocalOnly)
                     {
-                        if (IsAmllApplied(t)) return;
-                        if (await TryApplyAmllLyricsAsync(t).ConfigureAwait(false)) return;
+                        if (IsOnlineLyricsApplied(t)) return;
+                        if (await TryApplyOnlineLyricsAsync(t).ConfigureAwait(false)) return;
                     }
 
                     var s = LyricUtils.UnwrapBackticks(rawLyric);
@@ -1195,6 +1340,31 @@ namespace MusicPlayer.ViewModels
 
             // 外观设置需要立即生效，故在构造时直接读取（音源来源的还原仍走 RestoreUiState）
             LoadAppearanceState();
+
+            // 本地歌曲信息端口：默认随程序启动（设置中可关闭）
+            if (_nowPlayingServerEnabled) StartNowPlayingServer();
+            else NowPlayingServerStatusText = "已关闭";
+        }
+
+        /// <summary>启动本地端口服务；失败时把原因显示在设置页。</summary>
+        private void StartNowPlayingServer()
+        {
+            try
+            {
+                _nowPlayingServer.Start(NowPlayingServerPort);
+                NowPlayingServerStatusText = $"运行中 · 端口 {NowPlayingServerPort}";
+            }
+            catch (Exception ex)
+            {
+                NowPlayingServerStatusText = "启动失败：" + ex.Message;
+                DiagLog.Log("Share", "now playing server start failed: " + ex);
+            }
+        }
+
+        /// <summary>程序退出时停止端口服务。</summary>
+        public void ShutdownNowPlayingServer()
+        {
+            try { _nowPlayingServer.Dispose(); } catch { /* 退出阶段忽略 */ }
         }
 
         private void UpdateOnlineStatusText()
@@ -2022,6 +2192,8 @@ namespace MusicPlayer.ViewModels
         private void OnTrackChanged(Track? track, BitmapImage? art, BitmapImage? artLarge)
         {
             CurrentTrack = track;
+            _shareState.SetTrack(track);
+            UpdateShareCover(track, track != null ? (artLarge ?? art) : null);
             // 曲库封面预算：当前播放曲目的封面永不淘汰（见 MediaLibraryService.RegisterThumb）
             MediaLibraryService.CurrentTrackForThumbBudget = track;
             // Index in the full Tracks list (what the playlist binds to), NOT the
@@ -2039,7 +2211,7 @@ namespace MusicPlayer.ViewModels
                 // 随后异步尝试 AMLL 在线 TTML，命中则覆盖本地歌词（在线 TTML 优先级最高）。
                 EnsureLyricsLoaded(track);
                 TouchLocalLyrics(track);
-                _ = TryApplyAmllLyricsAsync(track);
+                _ = TryApplyOnlineLyricsAsync(track);
             }
             RebuildCurrentLyrics(track?.Lyrics ?? Array.Empty<LyricLine>());
             CurrentLyricIndex = -1;
@@ -2053,6 +2225,144 @@ namespace MusicPlayer.ViewModels
             // 内存归因采样点：此时新曲目的地址解析/封面/歌词都已就绪，与上一行的差值
             // 就是"切这一首歌"的真实增量（见 Services/MemDiag.cs）。
             MemDiag.TrackSwitch(track, Tracks);
+        }
+
+        /// <summary>
+        /// 为端口服务准备封面字节，编码/读取都放到后台线程，避免切歌时阻塞 UI；
+        /// 期间若又切了歌，结果会因曲目 ID 不匹配而自动丢弃。
+        ///
+        /// 来源规则（外部程序拿到的是原图，而不是界面按屏幕尺寸解码后的图）：
+        ///   本地音频 → 文件内嵌封面（ID3 APIC / FLAC PICTURE / MP4 covr）；
+        ///   在线歌曲 → 音源原图（优先取 covers/ 已落盘的原图，未命中再下载原图 URL）。
+        /// 原图为 JPEG/PNG/WebP 时字节原样输出，其他格式才转 JPEG；
+        /// 两者都取不到时退回界面已解码的大图。
+        /// </summary>
+        private void UpdateShareCover(Track? track, BitmapImage? fallback)
+        {
+            int trackId = _shareState.Current.TrackId;
+            if (track == null && fallback == null) return;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var (bytes, type) = await LoadShareCoverAsync(track).ConfigureAwait(false);
+                    if (bytes is { Length: > 0 })
+                    {
+                        _shareState.SetCoverForTrack(trackId, bytes, type);
+                        return;
+                    }
+                    _shareState.SetCoverForTrack(trackId, EncodeJpeg(fallback, 88), "image/jpeg");
+                }
+                catch { _shareState.SetCoverForTrack(trackId, null); }
+            });
+        }
+
+        /// <summary>
+        /// 取封面原图字节：本地音频读内嵌封面，在线歌曲取音源原图。
+        /// 返回的 Type 是图片实际格式；取不到时返回 (null, "image/jpeg")。
+        /// </summary>
+        private async Task<(byte[]? Bytes, string Type)> LoadShareCoverAsync(Track? track)
+        {
+            byte[]? raw = null;
+            try
+            {
+                if (track?.SourceKind == TrackSourceKind.LocalFile)
+                {
+                    // 纯托管读取标签，不经过 Shell 缩略图管线，拿到的就是原始图片字节
+                    raw = EmbeddedArtReader.TryReadArt(track.Path);
+                }
+                else if (track != null)
+                {
+                    var srcKey = string.IsNullOrWhiteSpace(track.OnlineSourceKey) ? "wy" : track.OnlineSourceKey!;
+                    var musicId = string.IsNullOrWhiteSpace(track.OnlineMusicId) ? "unknown" : track.OnlineMusicId!;
+                    var cachedPath = CoverCache.TryGet(srcKey, musicId);
+                    if (cachedPath != null)
+                    {
+                        try { raw = await File.ReadAllBytesAsync(cachedPath).ConfigureAwait(false); }
+                        catch { raw = null; }
+                    }
+                    if (raw is not { Length: > 0 } && !string.IsNullOrWhiteSpace(track.OnlinePicUrl))
+                        raw = await TryDownloadCoverAsync(track.OnlinePicUrl!).ConfigureAwait(false);
+                }
+            }
+            catch { raw = null; }
+
+            if (raw is { Length: > 0 })
+            {
+                var mime = SniffCoverMime(raw);
+                if (mime != null) return (raw, mime);
+                var jpeg = ConvertCoverToJpeg(raw);
+                if (jpeg is { Length: > 0 }) return (jpeg, "image/jpeg");
+            }
+            return (null, "image/jpeg");
+        }
+
+        /// <summary>
+        /// 按文件头嗅探封面格式：只认浏览器能直接显示的 JPEG / PNG / WebP。
+        /// 返回 null 表示需要转码（GIF/BMP/其它）。
+        /// </summary>
+        private static string? SniffCoverMime(byte[] bytes)
+        {
+            if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+                return "image/jpeg";
+            if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+                return "image/png";
+            if (bytes.Length >= 12
+                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
+                return "image/webp";
+            return null;
+        }
+
+        /// <summary>
+        /// 非 JPEG/PNG/WebP 的封面（GIF/BMP 等）转成 JPEG。
+        /// 保留原分辨率，只在超长边超过安全上限时缩小，避免超大图解码占满内存。
+        /// </summary>
+        private static byte[]? ConvertCoverToJpeg(byte[] raw)
+        {
+            const int MaxEdge = 4096;
+            try
+            {
+                int width, height;
+                using (var probe = new MemoryStream(raw, writable: false))
+                {
+                    var frame = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation,
+                        BitmapCacheOption.None).Frames[0];
+                    width = frame.PixelWidth;
+                    height = frame.PixelHeight;
+                }
+                if (width <= 0 || height <= 0) return null;
+
+                int longest = Math.Max(width, height);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                if (longest > MaxEdge)
+                    bmp.DecodePixelWidth = Math.Max(1, (int)Math.Round(width * (double)MaxEdge / longest));
+                using (var ms = new MemoryStream(raw, writable: false))
+                {
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                }
+                bmp.Freeze();
+                return EncodeJpeg(bmp, 92);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>位图编码成 JPEG（后台线程使用，传入的位图必须已冻结或本线程创建）。</summary>
+        private static byte[]? EncodeJpeg(BitmapSource? source, int quality)
+        {
+            if (source == null) return null;
+            try
+            {
+                var encoder = new JpegBitmapEncoder { QualityLevel = quality };
+                encoder.Frames.Add(BitmapFrame.Create(source));
+                using var ms = new MemoryStream();
+                encoder.Save(ms);
+                return ms.ToArray();
+            }
+            catch { return null; }
         }
 
         // 抑制重复通知：网络直链失效时播放服务会在看门狗（4s）超时后自愈重试同一首，
@@ -2143,20 +2453,57 @@ namespace MusicPlayer.ViewModels
             }
         }
 
-        private bool IsAmllApplied(Track track)
+        private bool IsOnlineLyricsApplied(Track track)
         {
             lock (_amllGate) return _amllApplied.Contains(track);
         }
 
         /// <summary>
-        /// 本地/在线歌曲都优先使用 AMLL TTML Database 的歌词（逐字 + 译文）。
+        /// 在线歌词解析：在线优先模式下 AMLL TTML 优先，未命中时尝试 LRCLIB 的同步 LRC；
+        /// 只接受有时间轴的歌词，plain/无时间歌词不参与自动兜底。
         /// 同一 Track 实例只会尝试一次；命中后标记为已应用，避免后到的音源歌词覆盖。
-        /// 失败/无结果时返回 false：本地歌曲保留已加载的本地歌词，在线歌曲回退到音源自带歌词。
         /// </summary>
-        private async Task<bool> TryApplyAmllLyricsAsync(Track track)
+        private enum LocalLyricQuality
         {
-            if (!PreferTtmlLyrics)
+            None,
+            LineLevel,
+            WordLevel,
+            Ttml
+        }
+
+        /// <summary>判断本地歌词的能力等级：TTML / 逐字 LRCX / 普通 LRC。</summary>
+        private static LocalLyricQuality GetLocalLyricQuality(Track track)
+        {
+            if (track.SourceKind != TrackSourceKind.LocalFile || track.Lyrics.Count == 0)
+                return LocalLyricQuality.None;
+
+            if (!string.IsNullOrEmpty(track.LyricPath) &&
+                string.Equals(Path.GetExtension(track.LyricPath), ".ttml", StringComparison.OrdinalIgnoreCase))
+                return LocalLyricQuality.Ttml;
+
+            if (track.Lyrics.Any(l => l.HasSegments || l.HasBackgroundSegments))
+                return LocalLyricQuality.WordLevel;
+
+            return LocalLyricQuality.LineLevel;
+        }
+
+        /// <summary>当前来源模式下是否应请求在线歌词。本地优先时，本地已有歌词就不再请求。</summary>
+        private bool ShouldUseOnlineLyrics(Track track)
+        {
+            if (LyricsSourceMode == LyricsMode.LocalOnly) return false;
+            if (LyricsSourceMode == LyricsMode.LocalFirst &&
+                track.SourceKind == TrackSourceKind.LocalFile &&
+                track.Lyrics.Count > 0)
                 return false;
+            return true;
+        }
+
+        private async Task<bool> TryApplyOnlineLyricsAsync(Track track)
+        {
+            if (!ShouldUseOnlineLyrics(track))
+                return false;
+
+            var localQuality = GetLocalLyricQuality(track);
 
             lock (_amllGate)
             {
@@ -2168,19 +2515,53 @@ namespace MusicPlayer.ViewModels
             bool applied = false;
             try
             {
-                var ttml = await AmllLyricsService.FindTtmlAsync(track.Title, track.Artist, track.Album).ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(ttml)) return false;
+                IReadOnlyList<LyricLine>? lines = null;
+                string source = "";
 
-                var lines = LrcParser.Parse(ttml);
-                if (lines.Count == 0) return false;
+                var ttml = await AmllLyricsService.FindTtmlAsync(track.Title, track.Artist, track.Album)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(ttml))
+                {
+                    var parsed = LrcParser.Parse(ttml);
+                    if (parsed.Count > 0)
+                    {
+                        lines = parsed;
+                        source = "AMLL";
+                    }
+                }
+
+                if (lines == null)
+                {
+                    // 在线优先下，LRCLIB 的逐行 LRC 不能覆盖本地 TTML / 逐字 LRCX。
+                    // 只有本地是普通 LRC 或没有本地歌词时，才允许在线 LRC 兜底。
+                    if (LyricsSourceMode == LyricsMode.OnlineFirst &&
+                        localQuality >= LocalLyricQuality.WordLevel)
+                        return false;
+
+                    // LRCLIB 只取 syncedLyrics；plainLyrics 不参与自动兜底。
+                    var lrc = await LrclibLyricsService.FindSyncedLyricsAsync(
+                        track.Title, track.Artist, track.Album, track.Duration.TotalSeconds).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(lrc))
+                    {
+                        var parsed = LrcParser.Parse(lrc);
+                        if (parsed.Count > 0)
+                        {
+                            lines = parsed;
+                            source = "LRCLIB";
+                        }
+                    }
+                }
+
+                if (lines == null) return false;
+                var selectedLines = lines;
 
                 void apply()
                 {
-                    // 抓取返回前开关可能已被关掉：不再覆盖，保持恢复逻辑留下的原歌词。
-                    if (!PreferTtmlLyrics) return;
+                    // 抓取返回前来源模式可能已切换：不再覆盖，保持恢复逻辑留下的原歌词。
+                    if (!ShouldUseOnlineLyrics(track)) return;
                     lock (_amllGate)
                     {
-                        // 记录覆盖前的歌词，关闭"优先 TTML"时据此恢复开启前状态。
+                        // 记录覆盖前的歌词，关闭在线优先时据此恢复。
                         if (!_amllOriginalLyrics.ContainsKey(track))
                         {
                             _amllOriginalLyrics[track] = track.Lyrics;
@@ -2193,11 +2574,11 @@ namespace MusicPlayer.ViewModels
                             }
                         }
                     }
-                    track.Lyrics = lines;
+                    track.Lyrics = selectedLines;
                     TouchLocalLyrics(track);
                     if (ReferenceEquals(CurrentTrack, track))
                     {
-                        RebuildCurrentLyrics(lines);
+                        RebuildCurrentLyrics(selectedLines);
                         HasLyrics = true;
                     }
                     applied = true;
@@ -2211,12 +2592,12 @@ namespace MusicPlayer.ViewModels
 
                 if (!applied) return false;
                 lock (_amllGate) _amllApplied.Add(track);
-                DiagLog.Log("AMLL", $"TTML applied: '{track.Title}' - '{track.Artist}', lines={lines.Count}");
+                DiagLog.Log("Online", $"{source} applied: '{track.Title}' - '{track.Artist}', lines={selectedLines.Count}");
                 return true;
             }
             catch (Exception ex)
             {
-                DiagLog.Log("AMLL", $"fetch failed: '{track.Title}' - '{track.Artist}': {ex.Message}");
+                DiagLog.Log("Online", $"fetch failed: '{track.Title}' - '{track.Artist}': {ex.Message}");
                 return false;
             }
             finally
@@ -2224,16 +2605,16 @@ namespace MusicPlayer.ViewModels
                 lock (_amllGate)
                 {
                     _amllInFlight.Remove(track);
-                    // 抓取期间开关被关掉且未应用时不计入"已尝试"，重新开启后还能再抓。
-                    if (applied || PreferTtmlLyrics) _amllTried.Add(track);
+                    // 抓取期间模式被切到仅本地且未应用时不计入"已尝试"，重新切回后还能再抓。
+                    if (applied || ShouldUseOnlineLyrics(track)) _amllTried.Add(track);
                 }
             }
         }
 
-        /// <summary>关闭"优先 TTML"时调用：把被 AMLL 歌词覆盖过的曲目恢复为覆盖前的歌词
+        /// <summary>关闭在线优先时调用：把被在线歌词覆盖过的曲目恢复为覆盖前的歌词
         /// （即开启前的状态），并清空应用/尝试记录，使重新开启后可以再次抓取。
-        /// 在 UI 线程调用（开关 setter 由绑定写入触发）。</summary>
-        private void RevertAmllLyrics()
+        /// 在 UI 线程调用（设置下拉框由绑定写入触发）。</summary>
+        private void RevertOnlineLyrics()
         {
             KeyValuePair<Track, IReadOnlyList<LyricLine>>[] restore;
             lock (_amllGate)
@@ -2266,6 +2647,7 @@ namespace MusicPlayer.ViewModels
         /// 只影响 CurrentLyrics / Interludes，不改 Track.Lyrics，避免系统媒体控件/标题歌词被污染。</summary>
         private void RebuildCurrentLyrics(IReadOnlyList<LyricLine> lines)
         {
+            _shareState.SetLyrics(lines);
             if (lines.Count == 0)
             {
                 Interludes = Array.Empty<LyricInterlude>();
@@ -2337,62 +2719,49 @@ namespace MusicPlayer.ViewModels
         /// 标记对唱副行：优先把非主角色（少数 agent）的所有歌词都视为对唱副行，
         /// 这样两个角色先后接唱、即使时间不重叠，也能左右分列；仍保留时间重叠检测。
         /// </summary>
+        /// <summary>
+        /// Apple Music / AMLL 的对唱排列：按 agent 交替决定左右侧，而不是固定按出现次数。
+        /// - 第一次遇到 other（背景/对唱）从右侧开始，person 从左侧开始；
+        /// - 同一 agent 连续行保持同侧；
+        /// - 切换到不同 agent 时翻转左右侧；
+        /// - group（合唱）始终按主行，且不打断 person/other 的交替。
+        /// </summary>
         private static void MarkDuetSecondary(IReadOnlyList<LyricLine> lines)
         {
-            foreach (var line in lines) line.IsDuetSecondary = false;
-            if (lines.Count == 0) return;
+            string? lastAgentId = null;
+            bool lastIsDuet = false;
 
-            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            string? primaryAgent = null;
-            int bestCount = 0;
             foreach (var line in lines)
             {
-                if (string.IsNullOrEmpty(line.Agent)) continue;
-                counts.TryGetValue(line.Agent, out int n);
-                n++;
-                counts[line.Agent] = n;
-                if (n > bestCount)
+                string agentId = string.IsNullOrEmpty(line.Agent) ? "v1" : line.Agent;
+                string? agentType = line.AgentType?.Trim().ToLowerInvariant();
+                bool isGroup = agentType == "group";
+                bool isOther = agentType == "other";
+
+                bool isDuet;
+                if (isGroup)
                 {
-                    bestCount = n;
-                    primaryAgent = line.Agent;
+                    // 合唱不属于对唱，也不参与 person/other 的左右交替。
+                    isDuet = false;
                 }
-            }
-
-            // 先按角色分列：不是主角色的行一律靠右（含角色先后接唱、无时间重叠的情况）。
-            if (primaryAgent != null)
-            {
-                foreach (var line in lines)
+                else if (lastAgentId == null)
                 {
-                    if (!string.IsNullOrEmpty(line.Agent) &&
-                        !string.Equals(line.Agent, primaryAgent, StringComparison.Ordinal))
-                        line.IsDuetSecondary = true;
+                    isDuet = isOther;
+                    lastAgentId = agentId;
+                    lastIsDuet = isDuet;
                 }
-            }
-
-            for (int i = 1; i < lines.Count; i++)
-            {
-                var cur = lines[i];
-                if (string.IsNullOrEmpty(cur.Agent)) continue;
-
-                double start = cur.Time.TotalSeconds;
-                for (int j = i - 1; j >= 0; j--)
+                else if (string.Equals(lastAgentId, agentId, StringComparison.Ordinal))
                 {
-                    var prev = lines[j];
-                    if (string.IsNullOrEmpty(prev.Agent) || prev.Agent == cur.Agent) continue;
-
-                    double prevStart = prev.Time.TotalSeconds;
-                    if (prevStart > start + 0.001) continue;
-
-                    double prevEnd = prev.EndTime?.TotalSeconds
-                        ?? (j + 1 < lines.Count ? lines[j + 1].Time.TotalSeconds : prevStart + 0.2);
-
-                    // 同起点时按下标顺序，后出现的一行视为对唱副行。
-                    if (start <= prevStart + 0.001 || start < prevEnd - 0.001)
-                    {
-                        cur.IsDuetSecondary = true;
-                        break;
-                    }
+                    isDuet = lastIsDuet;
                 }
+                else
+                {
+                    isDuet = !lastIsDuet;
+                    lastAgentId = agentId;
+                    lastIsDuet = isDuet;
+                }
+
+                line.IsDuetSecondary = isDuet;
             }
         }
 
@@ -2422,17 +2791,20 @@ namespace MusicPlayer.ViewModels
         private void OnIsPlayingChanged(bool isPlaying)
         {
             IsPlaying = isPlaying;
+            _shareState.SetPlaying(isPlaying);
         }
 
         private void OnPositionChanged(TimeSpan pos, TimeSpan dur)
         {
             Position = pos;
+            _shareState.SetPosition(pos, dur);
             if (dur > TimeSpan.Zero && dur != Duration) Duration = dur;
         }
 
         private void OnLyricChanged(int index, string text)
         {
             CurrentLyricIndex = index;
+            _shareState.SetLyric(index, text);
             // 标题栏歌词的单行化在 CurrentLyricText 的 setter 里统一处理；
             // 壁纸歌词仍沿用原始文本（双语歌词保留两行排版）。
             CurrentLyricText = text;
@@ -2705,32 +3077,96 @@ namespace MusicPlayer.ViewModels
                 .ToList();
         }
 
-        /// <summary>播放一条搜索结果（封装为 OnlineMusic Track，按序加入临时队列）</summary>
-        public Task PlayOnlineItemAsync(OnlineMusicItem item)
+        /// <summary>正在解析直链的在线曲目（按去重键），用于吞掉同一首的重复双击。</summary>
+        private readonly HashSet<string> _onlineResolveInflight = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>双击搜索结果：播放该曲目，并在成功解析出播放链接后才加入在线歌曲分页。
+        /// 解析失败（无版权/音源异常，含跨平台换源失败）的条目只提示原因、不入列表——
+        /// 否则每双击一次就会往列表里多堆一条放不出来的歌。</summary>
+        public async Task PlayOnlineItemAsync(OnlineMusicItem item)
         {
-            if (item == null) return Task.CompletedTask;
+            if (item == null) return;
             var track = TrackFromOnlineItem(item);
 
-            // 预加载远程封面缩略图（异步，不阻塞播放；先查 covers/ 磁盘缓存）
-            _ = PreloadOnlineCoverAsync(track);
+            // 已在在线分页列表里：直接播放，不重复添加，也不挪动它的原有位置
+            var target = FindExistingOnlineTrack(track);
+            bool added = false;
 
-            // 如果本地有重名 Path（online://...），说明此前已在 Track 列表，先移除避免重复
-            int existing = -1;
-            for (int i = 0; i < Tracks.Count; i++)
-                if (Tracks[i].Path == track.Path) { existing = i; break; }
-            if (existing >= 0) Tracks.RemoveAt(existing);
-            Tracks.Add(track);
-            SaveNetworkTracks();
+            if (target == null)
+            {
+                // 同一首正在解析时忽略重复双击，避免并发解析、并发入列表
+                if (!_onlineResolveInflight.Add(OnlineTrackKey(track))) return;
+                try
+                {
+                    // 关键：先解析播放链接，解析成功才允许入列表
+                    if (!await _playback.TryResolveOnlineUrlAsync(track))
+                    {
+                        // 解析失败：只提示，不入列表。网络音乐页的状态栏是用户双击后视线所在，
+                        // 必须写到这里（底部播放栏只在解析中/当前为网络歌曲时才显示这段文字）
+                        string msg = $"「{track.Title}」未解析出可用播放链接（可能无版权或音源异常），未加入在线列表";
+                        OnlineStatusText = msg;
+                        StatusText = msg;
+                        OnlinePlayStatusText = msg;
+                        return;
+                    }
+
+                    // 解析是异步的：期间可能已有同一首入列表（连点双击），拿到结果后再查一次
+                    target = FindExistingOnlineTrack(track);
+                    if (target == null)
+                    {
+                        target = track;
+                        Tracks.Add(track);
+                        SaveNetworkTracks();
+                        added = true;
+                    }
+                }
+                finally
+                {
+                    _onlineResolveInflight.Remove(OnlineTrackKey(track));
+                }
+            }
+
+            // 用本次结果覆盖状态栏，避免上一次解析失败的提示残留在页面上
+            OnlineStatusText = added
+                ? $"已加入在线列表：{target.Title}"
+                : $"已在在线列表中：{target.Title}";
+
+            // 预加载远程封面缩略图（异步，不阻塞播放；先查 covers/ 磁盘缓存）
+            _ = PreloadOnlineCoverAsync(target);
 
             // 播放网络歌曲时切换到网络分页
             SongListTab = SongListTab.Network;
 
-            RebuildAlbums(Tracks.ToList());
-            ApplySearch();
+            // 列表确实有变化才重建（重复双击同一首时不再做无谓的专辑聚合/过滤刷新）
+            if (added)
+            {
+                RebuildAlbums(Tracks.ToList());
+                ApplySearch();
+            }
 
             // 将播放队列重置为所有 Tracks，然后播放这首
             _playback.SetQueue(Tracks);
-            return _playback.PlayTrackAsync(track);
+            await _playback.PlayTrackAsync(target);
+        }
+
+        /// <summary>在线曲目的去重键：平台 key + 歌曲 id（id 缺失时退回 online:// Path）。</summary>
+        private static string OnlineTrackKey(Track t) =>
+            string.IsNullOrEmpty(t.OnlineMusicId)
+                ? t.Path
+                : $"{t.OnlineSourceKey ?? "wy"}/{t.OnlineMusicId}";
+
+        /// <summary>查找在线分页中与给定曲目相同的条目（找不到返回 null）。
+        /// 优先按"平台 key + 歌曲 id"匹配：音源重新导入后 Id 会变，
+        /// 只按 online:// Path 比较会把同一首歌当成新歌重复入列表。</summary>
+        private Track? FindExistingOnlineTrack(Track track)
+        {
+            string key = OnlineTrackKey(track);
+            foreach (var t in Tracks)
+            {
+                if (t.SourceKind != TrackSourceKind.OnlineMusic) continue;
+                if (string.Equals(OnlineTrackKey(t), key, StringComparison.OrdinalIgnoreCase)) return t;
+            }
+            return null;
         }
 
         /// <summary>从歌曲列表中删除一条（网络歌曲右键删除）。若是当前播放曲目则停止播放。</summary>
@@ -2799,23 +3235,18 @@ namespace MusicPlayer.ViewModels
                     return;
                 }
                 CoverCache.Save(srcKey, trackId, bytes);
-                // 列表缩略图 256px；1024px 大图只放 ViewModel 的当前曲目字段，不写回 Track
-                // （否则每首在线歌常驻 4MB，见 MemDiag 日志）。
+                // 列表缩略图 256px；大图只在播放服务没给出全屏封面时兜底解码（见 ApplyOnlineCoverToCurrent）
                 var bmpSmall = BytesToBitmapImage(bytes, 256);
                 bool isCurrent = ReferenceEquals(track, CurrentTrack);
-                var bmpLarge = isCurrent ? BytesToBitmapImage(bytes, 1024) : null;
+                bool needLarge = isCurrent && (AlbumArtLarge == null || AlbumArtLarge.PixelWidth < 512);
+                var bmpLarge = needLarge ? BytesToBitmapImage(bytes, 1024) : null;
                 if (bmpSmall != null)
                 {
                     _ = App.Current?.Dispatcher.BeginInvoke(new Action(() =>
                     {
                         track.Thumbnail = bmpSmall;
                         track.ThumbnailLarge = bmpSmall;
-                        // 若补封面时该曲目正在播放，同步更新歌词上方的封面
-                        if (ReferenceEquals(track, CurrentTrack))
-                        {
-                            AlbumArtLarge = bmpLarge ?? bmpSmall;
-                            AlbumArt = bmpLarge ?? bmpSmall;
-                        }
+                        ApplyOnlineCoverToCurrent(track, bmpSmall, bmpLarge);
                     }));
                 }
             }
@@ -3078,6 +3509,7 @@ namespace MusicPlayer.ViewModels
                 {
                     ["sourceId"] = _selectedSource?.Id,
                     ["platformKey"] = _selectedPlatform?.SourceKey,
+                    ["themeMode"] = _themeMode.ToString(),
                     ["themeDark"] = _themeDark ? "1" : "0",
                     ["accentHex"] = _accentHex,
                     ["bgStyle"] = _backgroundStyle,
@@ -3087,11 +3519,16 @@ namespace MusicPlayer.ViewModels
                     ["coverAccentNeutral"] = _coverAccentNeutral ? "1" : "0",
                     ["bgImagePath"] = _backgroundImagePath,
                     ["bgImageOpacity"] = _backgroundOpacity.ToString("0.###", CultureInfo.InvariantCulture),
+                    ["coverComponentOpacity"] = _coverComponentOpacity.ToString("0.###", CultureInfo.InvariantCulture),
+                    ["imageComponentOpacity"] = _imageComponentOpacity.ToString("0.###", CultureInfo.InvariantCulture),
+                    ["componentOpacity"] = _coverComponentOpacity.ToString("0.###", CultureInfo.InvariantCulture),
                     ["lyricFontWeight"] = _lyricFontWeight.ToString(),
                     ["playNotification"] = _playNotificationEnabled ? "1" : "0",
                     ["smtcLyrics"] = _smtcLyricsEnabled ? "1" : "0",
                     ["titleLyric"] = _titleLyricEnabled ? "1" : "0",
-                    ["preferTtmlLyrics"] = _preferTtmlLyrics ? "1" : "0",
+                    ["nowPlayingServer"] = _nowPlayingServerEnabled ? "1" : "0",
+                    ["preferTtmlLyrics"] = _lyricsSourceMode == LyricsMode.OnlineFirst ? "1" : "0",
+                    ["lyricsSourceMode"] = _lyricsSourceMode.ToString(),
                     ["shuffle"] = _playback.IsShuffle ? "1" : "0",
                     ["repeat"] = _playback.Repeat.ToString(),
                     // 音量：下次启动恢复到关闭前的大小
@@ -3111,7 +3548,17 @@ namespace MusicPlayer.ViewModels
                 var json = File.ReadAllText(UiStatePath);
                 var state = JsonSerializer.Deserialize<Dictionary<string, string?>>(json);
                 if (state == null) return;
-                if (state.TryGetValue("themeDark", out var d) && d == "1") _themeDark = true;
+                if (state.TryGetValue("themeMode", out var tm) &&
+                    Enum.TryParse<AppThemeMode>(tm, out var savedMode))
+                    _themeMode = savedMode;
+                else if (state.TryGetValue("themeDark", out var d) && d == "1")
+                    _themeMode = AppThemeMode.Dark;
+                _themeDark = _themeMode switch
+                {
+                    AppThemeMode.Dark => true,
+                    AppThemeMode.System => IsSystemDark(),
+                    _ => false
+                };
                 if (state.TryGetValue("accentHex", out var a) && !string.IsNullOrWhiteSpace(a)) _accentHex = a!;
                 if (state.TryGetValue("bgImagePath", out var bgp) && !string.IsNullOrWhiteSpace(bgp))
                     _backgroundImagePath = bgp;
@@ -3131,7 +3578,15 @@ namespace MusicPlayer.ViewModels
                     SavedCoverTint = tint;
                 }
                 if (state.TryGetValue("coverAccent", out var ca) && !string.IsNullOrWhiteSpace(ca))
+                {
                     _coverAccentHex = ca;
+                    // 兼容旧版本保存的过亮强调色：启动恢复时同样压暗一次
+                    if (TryParseColor(ca, out var savedAccent))
+                    {
+                        var tuned = ColorSampler.ToneAccentForReadability(savedAccent);
+                        _coverAccentHex = $"#{tuned.R:X2}{tuned.G:X2}{tuned.B:X2}";
+                    }
+                }
                 if (state.TryGetValue("coverAccentNeutral", out var cn))
                     _coverAccentNeutral = cn == "1";
                 if (state.TryGetValue("bgImagePath", out var bgi) && !string.IsNullOrWhiteSpace(bgi))
@@ -3139,6 +3594,15 @@ namespace MusicPlayer.ViewModels
                 if (state.TryGetValue("bgImageOpacity", out var bgo) &&
                     double.TryParse(bgo, NumberStyles.Float, CultureInfo.InvariantCulture, out var bgoValue))
                     _backgroundOpacity = Math.Clamp(bgoValue, MinBackgroundOpacity, MaxBackgroundOpacity);
+                string? coverOpacityText = null;
+                if (!state.TryGetValue("coverComponentOpacity", out coverOpacityText))
+                    state.TryGetValue("componentOpacity", out coverOpacityText);
+                if (!string.IsNullOrWhiteSpace(coverOpacityText) &&
+                    double.TryParse(coverOpacityText, NumberStyles.Float, CultureInfo.InvariantCulture, out var coverOpacityValue))
+                    _coverComponentOpacity = Math.Clamp(coverOpacityValue, MinCoverComponentOpacity, MaxCoverComponentOpacity);
+                if (state.TryGetValue("imageComponentOpacity", out var imageOpacityText) &&
+                    double.TryParse(imageOpacityText, NumberStyles.Float, CultureInfo.InvariantCulture, out var imageOpacityValue))
+                    _imageComponentOpacity = Math.Clamp(imageOpacityValue, MinImageComponentOpacity, MaxImageComponentOpacity);
                 if (state.TryGetValue("lyricFontWeight", out var lw) &&
                     int.TryParse(lw, out var lwValue))
                     _lyricFontWeight = Math.Clamp(lwValue, 0, 2);
@@ -3150,7 +3614,17 @@ namespace MusicPlayer.ViewModels
                     _playback.SmtcLyricsEnabled = _smtcLyricsEnabled;
                 }
                 if (state.TryGetValue("titleLyric", out var tl)) _titleLyricEnabled = tl != "0";
-                if (state.TryGetValue("preferTtmlLyrics", out var pt)) _preferTtmlLyrics = pt != "0";
+                if (state.TryGetValue("nowPlayingServer", out var nps)) _nowPlayingServerEnabled = nps != "0";
+                if (state.TryGetValue("lyricsSourceMode", out var lsm) &&
+                    Enum.TryParse<LyricsMode>(lsm, out var sourceMode))
+                {
+                    _lyricsSourceMode = sourceMode;
+                }
+                else if (state.TryGetValue("preferTtmlLyrics", out var pt))
+                {
+                    // 兼容旧版本：开 = 在线优先，关 = 仅本地。
+                    _lyricsSourceMode = pt != "0" ? LyricsMode.OnlineFirst : LyricsMode.LocalOnly;
+                }
                 // 随机播放/循环播放状态：还原到播放服务（缺省为不随机 + 不循环）
                 if (state.TryGetValue("shuffle", out var sh))
                     _playback.IsShuffle = sh == "1";
@@ -3214,6 +3688,26 @@ namespace MusicPlayer.ViewModels
                 }
             }
             catch { /* 损坏则忽略 */ }
+        }
+
+        /// <summary>
+        /// 在线封面补全后的落地：只填空缺，不覆盖播放服务已经解码好的封面。
+        /// 之前这里把 1024px 大图同时塞进 <see cref="AlbumArt"/> 与 <see cref="AlbumArtLarge"/>，
+        /// 于是同一首歌同时驻留 1024 与 773 两张（MemDiag 的 tick 行长期是
+        /// `art 1024x1024 large 1024x1024`）。播放栏/歌词页只需 ≤320px，
+        /// 全屏封面由 PlaybackService 按全屏尺寸（约 773px）解码。
+        /// </summary>
+        private void ApplyOnlineCoverToCurrent(Track target, BitmapImage? small, BitmapImage? large)
+        {
+            if (target == null || !ReferenceEquals(target, CurrentTrack)) return;
+
+            // 全屏大图：已经有一张 ≥512px 的就不动（那是播放服务按全屏尺寸解码的）
+            if (large != null && (AlbumArtLarge == null || AlbumArtLarge.PixelWidth < 512))
+                AlbumArtLarge = large;
+
+            // 播放栏/歌词页小图：已有 ≥256px 的就不降级
+            if (small != null && (AlbumArt == null || AlbumArt.PixelWidth < 256))
+                AlbumArt = small;
         }
 
         private static BitmapImage? BytesToBitmapImage(byte[]? bytes, int decodeWidth = 256)

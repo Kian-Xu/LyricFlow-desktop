@@ -73,6 +73,8 @@ namespace MusicPlayer.Controls
         private const double LineSpacingRatio = 1.20;   // 句距 = 主行高 * 1.20（原 1.36，收紧约 12%）
         private const double MaxWholeLineHeightRatio = 6; // 整行最多 6 行高后省略
         private const double WheelScrollPixels = 72;     // 滚轮每格浏览的像素
+        private const double WheelTau = 0.10;            // 滚轮浏览的阻尼时间常数，越小越跟手
+        private const double HoverTau = 0.18;            // 悬停变清晰/离开恢复的阻尼时间常数
         private const double BrowseResumeSeconds = 3.0;  // 停止操作后恢复自动跟随的等待时间
 
         // ===================== 宿主回调 =====================
@@ -178,10 +180,12 @@ namespace MusicPlayer.Controls
 
         // 滚动
         private double _scrollOffset, _scrollTarget;
+        private double _browseTarget;   // 滚轮浏览的目标位置（_scrollOffset 平滑追随它）
         private bool _snapPending = true;
         private bool _browsing;       // 滚轮浏览中：暂停自动跟随
         private double _browseIdle;   // 最近一次滚轮操作后的静止时长
         private bool _hovering;       // 鼠标悬停歌词区域：临时清除全部模糊
+        private double _hoverAmount;  // 0=正常，1=完全悬停；用于透明度/模糊平滑过渡
 
         // 间奏
         private double _interludeLift = double.NaN;
@@ -628,9 +632,11 @@ namespace MusicPlayer.Controls
             _startIdx = -1;
             _anchorMemory = -1;
             _scrollOffset = 0; _scrollTarget = 0;
+            _browseTarget = 0;
             _snapPending = true;
             _interludeLift = double.NaN;
             _liftValue = 0; _liftLastIdx = -1; _liftRatio = 0;
+            _hoverAmount = 0;
             _lastFrameTs = TimeSpan.Zero;
             _prevScroll = double.NaN; _prevLift = double.NaN; _prevCur = double.NaN;
             _forceRedraw = true;
@@ -786,6 +792,14 @@ namespace MusicPlayer.Controls
                     _browsing = false;
                     _prevScroll = double.NaN;
                 }
+                else
+                {
+                    // 滚轮事件只改目标位置，实际偏移用阻尼追随，避免每格 72px 的硬跳。
+                    double k = 1 - Math.Exp(-dt / WheelTau);
+                    _scrollOffset += (_browseTarget - _scrollOffset) * k;
+                    if (Math.Abs(_browseTarget - _scrollOffset) < 0.05)
+                        _scrollOffset = _browseTarget;
+                }
             }
 
             // ---- 吸附（数据/尺寸变化后的首帧） ----
@@ -833,8 +847,11 @@ namespace MusicPlayer.Controls
                         // 宽限期：随全局偏移追赶，位移线性回正
                         _liftValue = Math.Clamp(-aC - rowGap + _scrollOffset + viewH * CenterRatio, -rowGap, 0);
                     }
-                    // 滚轮浏览/seek 导致偏移偏离锚定时收紧位移，避免内容被推出视口
-                    _liftValue = Math.Max(_liftValue, -aC - rowGap + _scrollOffset + viewH * CenterRatio);
+                    // 滚轮浏览/seek 导致偏移偏离锚定时收紧位移，避免内容被推出视口。
+                    // 注意位移只能 <=0（向上）；间奏结束后滚动目标继续下移时，
+                    // 这里的追赶量会变正，若不夹到 0 会把间奏前的行往下推，造成与下一行重叠。
+                    double catchUpLift = -aC - rowGap + _scrollOffset + viewH * CenterRatio;
+                    _liftValue = Math.Min(0, Math.Max(_liftValue, catchUpLift));
                     _liftLastIdx = li;
                     _liftRatio = Math.Min(1, Math.Abs(_liftValue) / rowGap);
                 }
@@ -1025,6 +1042,15 @@ namespace MusicPlayer.Controls
             int n = _lines.Length;
             bool moving = false;
 
+            double hoverTarget = _hovering ? 1.0 : 0.0;
+            if (Math.Abs(hoverTarget - _hoverAmount) < 0.001)
+                _hoverAmount = hoverTarget;
+            else
+            {
+                _hoverAmount += (hoverTarget - _hoverAmount) * (1 - Math.Exp(-dt / HoverTau));
+                moving = true;
+            }
+
             for (int i = 0; i < n; i++)
             {
                 double lineStart = _lineStarts[i];
@@ -1086,8 +1112,14 @@ namespace MusicPlayer.Controls
                 }
 
                 if (radius > 0.05) radius = Math.Round(radius * 2) * 0.5;
-                // 鼠标悬停在歌词上时清除全部模糊，离开后按原规则恢复
-                if (_hovering) radius = 0;
+                // 鼠标悬停时平滑变清晰/不透明，离开时平滑恢复，而不是瞬间跳变。
+                if (_hoverAmount > 0.001)
+                {
+                    opacity += (1 - opacity) * _hoverAmount;
+                    radius *= 1 - _hoverAmount;
+                }
+                if (radius > 0.05 && _hoverAmount < 0.999)
+                    radius = Math.Round(radius * 2) * 0.5;
 
                 if (Math.Abs(_opacity[i] - opacity) > 0.002 || Math.Abs(_radius[i] - radius) > 0.01)
                     moving = true;
@@ -1248,16 +1280,35 @@ namespace MusicPlayer.Controls
             var rows = new List<List<int>>();
             var row = new List<int>();
             float rowW = 0;
+
+            // 先按“不可断开的词”聚合 segment，再按词簇换行。
+            // TTML 常把一个英文单词拆成多个音节 span（un / chan / ging），
+            // 直接按 span 换行会把单词劈到两行。
+            var clusters = new List<List<int>>();
             for (int i = 0; i < segs.Count; i++)
             {
-                if (row.Count > 0 && rowW + widths[i] > avail)
+                if (clusters.Count == 0 || CanBreakBetween(segs[i - 1].DisplayText, segs[i].DisplayText))
+                    clusters.Add(new List<int> { i });
+                else
+                    clusters[^1].Add(i);
+            }
+
+            foreach (var cluster in clusters)
+            {
+                float clusterW = 0;
+                foreach (var idx in cluster) clusterW += widths[idx];
+
+                if (row.Count > 0 && rowW + clusterW > avail)
                 {
                     rows.Add(row);
                     row = new List<int>();
                     rowW = 0;
                 }
-                row.Add(i);
-                rowW += widths[i];
+                foreach (var idx in cluster)
+                {
+                    row.Add(idx);
+                }
+                rowW += clusterW;
             }
             if (row.Count > 0) rows.Add(row);
 
@@ -1295,6 +1346,28 @@ namespace MusicPlayer.Controls
             AssignEmphasisGroups(boxes, segs, lastWordIdx);
             BindWordPaths(font, boxes);
         }
+
+        /// <summary>两个相邻 TTML 音节段之间是否允许换行。英文/数字/撇号/连字符
+        /// 属于同一个词，不能在中间断开；空格或 CJK 边界才允许换行。</summary>
+        private static bool CanBreakBetween(string prev, string next)
+        {
+            if (string.IsNullOrEmpty(prev) || string.IsNullOrEmpty(next)) return true;
+            char a = prev[^1];
+            char b = next[0];
+            if (char.IsWhiteSpace(a) || char.IsWhiteSpace(b)) return true;
+            if (IsCjk(a) || IsCjk(b)) return true;
+            return !(IsWordChar(a) && IsWordChar(b));
+        }
+
+        private static bool IsWordChar(char c) =>
+            char.IsLetterOrDigit(c) || c == '\'' || c == '’' || c == '-';
+
+        private static bool IsCjk(char c) =>
+            (c >= '\u3040' && c <= '\u30FF') ||   // 日文假名
+            (c >= '\u3400' && c <= '\u4DBF') ||   // 扩展 A
+            (c >= '\u4E00' && c <= '\u9FFF') ||   // 基本汉字
+            (c >= '\uF900' && c <= '\uFAFF') ||   // 兼容汉字
+            (c >= '\uAC00' && c <= '\uD7AF');     // 韩文
 
         /// <summary>把每个词的路径直接绑定到布局对象，绘制热路径不再查字符串字典。</summary>
         private void BindWordPaths(SKFont font, List<WordBox> boxes)
@@ -2647,10 +2720,16 @@ namespace MusicPlayer.Controls
         private void OnMouseWheel(object sender, MouseWheelEventArgs e)
         {
             if (_lines.Length == 0) return;
-            _browsing = true;
+            if (!_browsing)
+            {
+                _browsing = true;
+                _browseTarget = _scrollOffset;
+            }
             _browseIdle = 0;
-            // 滚轮向上（Delta>0）→ 查看更早的内容（内容下移）
-            _scrollOffset -= e.Delta / 120.0 * WheelScrollPixels;
+            _snapPending = false;
+            // 滚轮向上（Delta>0）→ 查看更早的内容（内容下移）。
+            // 只推进浏览目标，OnFrame 再用阻尼平滑追随，连续滚轮会累积目标而不是硬跳。
+            _browseTarget -= e.Delta / 120.0 * WheelScrollPixels;
             _prevScroll = double.NaN; // 立即重绘
             e.Handled = true;
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -89,7 +90,7 @@ namespace MusicPlayer.Services
                 // 两遍取色：先严格（鲜艳、且与主色有明显区分）；失败再放宽阈值，
                 // 否则几乎全黑/低饱和的封面会直接取不到颜色，强调色退回自定义色，
                 // 看起来就与封面"毫不相干"（暗色封面上很常见）。
-                var avg = PickBucket(pixels, main, 40, 0.22, 120, 3);   // 严格：饱和度高、与主色区分大
+                var avg = PickBucket(pixels, main, 40, 0.22, 160, 3);  // 严格：饱和度高、与主色区分大
                 bool relaxed = false;
                 if (!avg.HasValue)
                 {
@@ -114,12 +115,72 @@ namespace MusicPlayer.Services
                     s = Math.Min(Math.Max(s, 0.58), 0.92);             // 提饱和，避免发灰
                     l = Math.Min(Math.Max(l, 0.44), 0.62);             // 夹明度，深色主题也看得清
                 }
-                return FromHsl(h, s, l);
+                // 黄/青等高亮度色即使 HSL 明度不高，实际视觉仍然刺眼（浅色背景上的歌词尤其明显）。
+                // 取色规则不变，只在最终输出前压一下过亮颜色。
+                return ToneAccentForReadability(FromHsl(h, s, l));
             }
             catch
             {
                 return null;
             }
+        }
+
+        /// <summary>强调色用于文字/歌词时，把感知亮度过高的颜色整体压暗（保持色相）。
+        /// 只处理封面/图片自动取色的结果，用户自定义强调色不受影响。</summary>
+        internal static Color ToneAccentForReadability(Color color)
+        {
+            // 感知亮度：0–255。超过阈值的颜色（黄、青、亮绿）在浅色背景上对比度不足。
+            const double MaxLuma = 200.0;
+            double luma = 0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B;
+            if (luma <= MaxLuma) return color;
+
+            double scale = MaxLuma / luma;
+            return Color.FromRgb(
+                (byte)Math.Round(color.R * scale),
+                (byte)Math.Round(color.G * scale),
+                (byte)Math.Round(color.B * scale));
+        }
+
+        /// <summary>封面渐变第二色（颜色 B）：保持颜色 A 的色相，按主题取饱和度/明度：
+        /// 浅色 S=100% / L=80%（如 HSL 324,63%,88% → 324,100%,80%），
+        /// 深色 S=80% / L=25%（如 HSL 308,12%,25% → 308,80%,25%）。
+        /// 灰阶色没有有效色相，只按目标明度取灰，避免凭空出现偏色。</summary>
+        internal static Color MakeCoverGradientEnd(Color color, bool dark)
+        {
+            var (h, s, _) = ToHsl(color);
+            double saturation = dark ? 0.80 : 1.00;
+            double lightness = dark ? 0.25 : 0.80;
+            return s < 0.04
+                ? FromHsl(0, 0, lightness)
+                : FromHsl(h, saturation, lightness);
+        }
+
+        /// <summary>取源图指定像素区域的平均颜色（忽略全透明像素）。
+        /// 供图片背景模式下让歌词渐隐覆盖层取到卡片下方实际透出的图片底色。</summary>
+        internal static Color AverageColor(BitmapSource source, Int32Rect region)
+        {
+            try
+            {
+                if (region.Width <= 0 || region.Height <= 0) return Colors.Gray;
+                var converted = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+                var cropped = new CroppedBitmap(converted, region);
+                int stride = region.Width * 4;
+                var pixels = new byte[stride * region.Height];
+                cropped.CopyPixels(pixels, stride, 0);
+
+                long r = 0, g = 0, b = 0, count = 0;
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    if (pixels[i + 3] < 128) continue;
+                    b += pixels[i];
+                    g += pixels[i + 1];
+                    r += pixels[i + 2];
+                    count++;
+                }
+                if (count == 0) return Colors.Gray;
+                return Color.FromRgb((byte)(r / count), (byte)(g / count), (byte)(b / count));
+            }
+            catch { return Colors.Gray; }
         }
 
         /// <summary>判断封面是否为"黑白灰风格"：不透明像素里明显带彩色的占比极低

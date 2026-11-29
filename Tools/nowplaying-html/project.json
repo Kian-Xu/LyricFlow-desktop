@@ -1,0 +1,316 @@
+{
+	"file" : "nowplaying.html",
+	"general" : 
+	{
+		"properties" : 
+		{
+			"wallpapertype" : 
+			{
+				"index" : 20,
+				"order" : 99,
+				"text" : "壁纸类型",
+				"type" : "combo",
+				"value" : "image",
+				"options" : [
+					{
+						"label" : "图片",
+						"value" : "image"
+					},
+					{
+						"label" : "音频流体",
+						"value" : "fluid"
+					}
+				]
+			},
+			"backgroundimage" : 
+			{
+				"filetype" : "image",
+				"index" : 0,
+				"order" : 100,
+				"text" : "背景图片",
+				"type" : "file",
+				"value" : ""
+			},
+			"schemecolor" : 
+			{
+				"order" : 0,
+				"text" : "ui_browse_properties_scheme_color",
+				"type" : "color",
+				"value" : "0 0 0"
+			},
+			"backgroundpulse" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 1,
+				"max" : 0.3,
+				"min" : 0,
+				"order" : 101,
+				"precision" : 3,
+				"step" : 0.01,
+				"text" : "背景低音缩放程度",
+				"type" : "slider",
+				"value" : 0.1
+			},
+			"chromatic" : 
+			{
+				"index" : 19,
+				"order" : 102,
+				"text" : "低音色差效果",
+				"type" : "bool",
+				"value" : true
+			},
+			"snow" : 
+			{
+				"index" : 4,
+				"order" : 103,
+				"text" : "飘落雪花效果",
+				"type" : "bool",
+				"value" : true
+			},
+			"clock" : 
+			{
+				"index" : 14,
+				"order" : 104,
+				"text" : "显示时钟",
+				"type" : "bool",
+				"value" : true
+			},
+			"clocksize" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 15,
+				"max" : 2,
+				"min" : 0.5,
+				"order" : 105,
+				"precision" : 2,
+				"step" : 0.01,
+				"text" : "时钟大小",
+				"type" : "slider",
+				"value" : 1
+			},
+			"clockx" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 16,
+				"max" : 1000,
+				"min" : -1000,
+				"order" : 106,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "时钟横向位置（X）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"clocky" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 17,
+				"max" : 600,
+				"min" : -600,
+				"order" : 107,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "时钟纵向位置（Y）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"coversize" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 5,
+				"max" : 2,
+				"min" : 0.5,
+				"order" : 108,
+				"precision" : 2,
+				"step" : 0.01,
+				"text" : "封面大小",
+				"type" : "slider",
+				"value" : 1
+			},
+			"coverpulse" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 2,
+				"max" : 0.3,
+				"min" : 0,
+				"order" : 109,
+				"precision" : 3,
+				"step" : 0.01,
+				"text" : "封面低音缩放程度",
+				"type" : "slider",
+				"value" : 0.08
+			},
+			"coverx" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 6,
+				"max" : 1000,
+				"min" : -1000,
+				"order" : 110,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "封面横向位置（X）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"covery" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 7,
+				"max" : 600,
+				"min" : -600,
+				"order" : 111,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "封面纵向位置（Y）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"metasize" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 11,
+				"max" : 2,
+				"min" : 0.5,
+				"order" : 112,
+				"precision" : 2,
+				"step" : 0.01,
+				"text" : "歌名艺术家大小",
+				"type" : "slider",
+				"value" : 1
+			},
+			"metax" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 12,
+				"max" : 1000,
+				"min" : -1000,
+				"order" : 113,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "歌名艺术家横向位置（X）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"metay" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 13,
+				"max" : 600,
+				"min" : -600,
+				"order" : 114,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "歌名艺术家纵向位置（Y）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"lyricsize" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 8,
+				"max" : 2,
+				"min" : 0.5,
+				"order" : 115,
+				"precision" : 2,
+				"step" : 0.01,
+				"text" : "歌词大小",
+				"type" : "slider",
+				"value" : 1
+			},
+			"lyricx" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 9,
+				"max" : 1000,
+				"min" : -1000,
+				"order" : 116,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "歌词横向位置（X）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"lyricy" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 10,
+				"max" : 600,
+				"min" : -600,
+				"order" : 117,
+				"precision" : 0,
+				"step" : 1,
+				"text" : "歌词纵向位置（Y）",
+				"type" : "slider",
+				"value" : 0
+			},
+			"lyricfade" : 
+			{
+				"index" : 18,
+				"order" : 118,
+				"text" : "歌词淡入淡出",
+				"type" : "bool",
+				"value" : true
+			},
+			"spectrumcolor" : 
+			{
+				"editable" : true,
+				"index" : 21,
+				"order" : 119,
+				"text" : "频谱条颜色",
+				"type" : "color",
+				"value" : "0.557 0.784 1.0"
+			},
+			"spectrumfollowcover" : 
+			{
+				"index" : 22,
+				"order" : 120,
+				"text" : "频谱颜色跟随封面",
+				"type" : "bool",
+				"value" : false
+			},
+			"spectrumshow" : 
+			{
+				"index" : 23,
+				"order" : 121,
+				"text" : "显示频谱条",
+				"type" : "bool",
+				"value" : true
+			},
+			"spectrumcoherence" : 
+			{
+				"editable" : true,
+				"fraction" : true,
+				"index" : 24,
+				"max" : 1,
+				"min" : 0,
+				"order" : 122,
+				"precision" : 2,
+				"step" : 0.01,
+				"text" : "频谱连贯度",
+				"type" : "slider",
+				"value" : 0.5
+			}
+		},
+		"supportsaudioprocessing" : true
+	},
+	"preview" : "default-background.jpg",
+	"tags" : [ "Music" ],
+	"title" : "LyricFlow 音律画壁",
+	"type" : "web",
+	"version" : 1
+}

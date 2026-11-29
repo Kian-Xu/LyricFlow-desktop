@@ -277,6 +277,22 @@ namespace MusicPlayer
         }
     }
 
+    /// <summary>把 0–1 的不透明度转换成 0–100 的“透明度百分比”：数值越大越透明。</summary>
+    public sealed class InversePercentConverter : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        {
+            double d = value is double dv ? dv : 1;
+            return Math.Round((1 - d) * 100);
+        }
+
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        {
+            double d = value is double dv ? dv : 0;
+            return 1 - d / 100.0;
+        }
+    }
+
     /// <summary>判断字符串是否包含失败/无版权/无法等关键词，返回 bool（用于状态文本着色）。</summary>
     public sealed class ContainsFailConverter : IValueConverter
     {

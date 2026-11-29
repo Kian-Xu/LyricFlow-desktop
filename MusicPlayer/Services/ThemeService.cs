@@ -44,7 +44,7 @@ namespace MusicPlayer.Services
         private static Color _accent = Hex(DefaultAccentHex);
         private static Color? _cover;
         private static bool _coverEnabled;
-        private static bool _imageBackdrop;
+        private static double _componentOpacity = 0.8;
 
         /// <summary>应用主题与强调色。</summary>
         public static void Apply(bool dark, string? accentHex)
@@ -65,12 +65,12 @@ namespace MusicPlayer.Services
             Refresh();
         }
 
-        /// <summary>图片背景启用时，卡片/工具条/列表行等表面组件整体略增透明度，
-        /// 让背景图片微微透出；关闭后恢复不透明。</summary>
-        public static void ApplyImageBackdrop(bool enabled)
+        /// <summary>组件背景透明度：所有白/黑卡片表面共用的基础 alpha。</summary>
+        public static void SetComponentOpacity(double opacity)
         {
-            if (_imageBackdrop == enabled) return;
-            _imageBackdrop = enabled;
+            double v = Math.Clamp(opacity, 0.2, 1.0);
+            if (Math.Abs(_componentOpacity - v) < 0.001) return;
+            _componentOpacity = v;
             Refresh();
         }
 
@@ -109,19 +109,26 @@ namespace MusicPlayer.Services
                 scrollThumbHover = Blend(_cover.Value, pal.ScrollThumbHover, t * 0.80);
             }
 
-            // 图片背景启用：表面组件加约 12% 透明度（回调 10%），透出背景图又不影响文字可读性
-            if (_imageBackdrop)
-            {
-                card = WithAlpha(card, 225);
-                subtle = WithAlpha(subtle, 225);
-                altRow = WithAlpha(altRow, 225);
-                hover = WithAlpha(hover, 225);
-                hoverStrong = WithAlpha(hoverStrong, 225);
-            }
+            // 组件背景使用纯白（浅色）/纯黑（深色）半透明表面；
+            // 透明度由设置页统一控制，只有轻微层级差异。
+            var surfaceBase = _dark ? Colors.Black : Colors.White;
+            int baseAlpha = (int)Math.Round(Math.Clamp(_componentOpacity, 0.2, 1.0) * 255);
+            byte cardAlpha = (byte)Math.Clamp(baseAlpha, 0, 255);
+            byte subtleAlpha = (byte)Math.Clamp(baseAlpha - 6, 0, 255);
+            byte altRowAlpha = (byte)Math.Clamp(baseAlpha - 12, 0, 255);
+            card = WithAlpha(surfaceBase, cardAlpha);
+            subtle = WithAlpha(surfaceBase, subtleAlpha);
+            altRow = WithAlpha(surfaceBase, altRowAlpha);
 
             SetBrush("PageBrush", page);
             SetBrush("CardBrush", card);
             SetBrush("SubtleBrush", subtle);
+            // 内置弹窗/弹出菜单的表面：固定使用主题调色板的不透明色，
+            // 与「组件透明度」和封面染色完全解耦（因此所有背景样式下表现一致）。
+            // 弹窗必须始终遮住下层内容，否则低透明度下背景会透过卡片、文字互相干扰。
+            SetBrush("DialogSurfaceBrush", pal.Card);
+            SetBrush("DialogSubtleBrush", pal.Subtle);
+            SetBrush("DialogAltRowBrush", pal.AltRow);
             SetBrush("BorderBrush", border);
             SetBrush("TextPrimary", pal.TextPrimary);
             SetBrush("TextSecondary", pal.TextSecondary);
@@ -136,19 +143,6 @@ namespace MusicPlayer.Services
             SetBrush("AccentBrush", _accent);
             SetBrush("AccentHoverBrush", Scale(_accent, 0.86));
             SetBrush("AccentSoftBrush", Blend(_accent, card, 0.14));
-        }
-
-        /// <summary>"正在播放"卡片/歌词区背景的渐变色：与主题、封面染色共用同一套取色逻辑，
-        /// 因此全屏与非全屏一致、深色模式会同步变暗；未开启染色时取主题卡片色。</summary>
-        public static (Color top, Color bottom) GetNowPlayingBackground()
-        {
-            var pal = _dark ? Dark : Light;
-            if (_coverEnabled && _cover.HasValue)
-            {
-                double t = _dark ? 0.20 : 0.55;
-                return (Blend(_cover.Value, pal.Card, t * 0.70), Blend(_cover.Value, pal.Card, t * 0.36));
-            }
-            return (pal.Card, pal.Card);
         }
 
         /// <summary>替换颜色的 alpha 分量（RGB 不变）。</summary>

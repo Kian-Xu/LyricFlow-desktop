@@ -96,6 +96,9 @@ namespace MusicPlayer.Models
         /// 预留给后续"按角色分左右/分色"的对唱样式。</summary>
         public string? Agent { get; }
 
+        /// <summary>TTML ttm:agent 的 type（person / other / group），决定对唱行的初始侧。</summary>
+        public string? AgentType { get; }
+
         /// <summary>
         /// 显示层标记：该行是与上一行不同角色、且时间重叠的对唱行。
         /// 仅用于缩小字号，不改变行的独立性（滚动、抢唱、间奏仍按普通行处理）。
@@ -131,7 +134,7 @@ namespace MusicPlayer.Models
 
         public LyricLine(TimeSpan time, string text, IReadOnlyList<LyricWordSegment>? segments,
             string? translation, string? agent = null, IReadOnlyList<LyricWordSegment>? backgroundSegments = null,
-            string? backgroundTranslation = null)
+            string? backgroundTranslation = null, string? agentType = null)
             : this(time, text)
         {
             Segments = segments;
@@ -139,6 +142,7 @@ namespace MusicPlayer.Models
             Translation = string.IsNullOrWhiteSpace(translation) ? null : translation;
             BackgroundTranslation = string.IsNullOrWhiteSpace(backgroundTranslation) ? null : backgroundTranslation;
             Agent = agent;
+            AgentType = string.IsNullOrWhiteSpace(agentType) ? null : agentType.Trim();
         }
 
         public LyricLine(TimeSpan time, string text, IReadOnlyList<LyricWordSegment> segments)
@@ -148,7 +152,7 @@ namespace MusicPlayer.Models
 
         /// <summary>复制本行并替换译文；用于把同时间戳的普通译文行并入逐字行。</summary>
         public LyricLine WithTranslation(string? translation) =>
-            new(Time, Text, Segments, translation, Agent, BackgroundSegments)
+            new(Time, Text, Segments, translation, Agent, BackgroundSegments, BackgroundTranslation, AgentType)
             { IsDuetSecondary = IsDuetSecondary };
 
         public override string ToString() => $"[{Time:mm\\:ss\\.ff}] {Text}";

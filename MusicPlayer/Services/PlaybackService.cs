@@ -28,9 +28,13 @@ namespace MusicPlayer.Services
     /// </summary>
     public sealed class PlaybackService : IDisposable
     {
-        private readonly MediaPlayer _player;
-        private readonly SystemMediaTransportControls _smtc;
+        // MediaPlayer / SMTC 按需创建（见 EnsurePlayer）：构造时就建会把媒体基金会栈整体拉起来，
+        // 而"打开软件但还没播放"是最常见的状态，那部分原生内存纯属白占。
+        // 所有使用点都走 _player? / EnsurePlayer()，未创建时读位置返回 0、写状态为 no-op。
+        private MediaPlayer? _player;
+        private SystemMediaTransportControls? _smtc;
         private readonly DispatcherTimer _positionTimer;
+        private double _volume = 1.0;
 
         private MediaSource? _currentSource;
         private Track? _currentTrack;
@@ -98,7 +102,7 @@ namespace MusicPlayer.Services
                 if (_lyricDelay == clamped) return;
                 _lyricDelay = clamped;
                 if (_currentTrack != null)
-                    EvaluateLyrics(_player.Position);
+                    EvaluateLyrics(Position);
             }
         }
 
@@ -116,7 +120,7 @@ namespace MusicPlayer.Services
                 if (_currentTrack == null) return;
                 _currentSmtcLyricIndex = -1;
                 if (value)
-                    EvaluateLyrics(_player.Position);            // 重新按当前进度取歌词行
+                    EvaluateLyrics(Position);                     // 重新按当前进度取歌词行
                 else
                     ApplyDisplay(_currentTrack.Artist ?? string.Empty);  // 立刻落回真实艺术家
             }
@@ -124,8 +128,12 @@ namespace MusicPlayer.Services
 
         public double Volume
         {
-            get => _player.Volume;
-            set => _player.Volume = Math.Clamp(value, 0, 1);
+            get => _player?.Volume ?? _volume;
+            set
+            {
+                _volume = Math.Clamp(value, 0, 1);
+                if (_player != null) _player.Volume = _volume;
+            }
         }
 
         /// <summary>
@@ -208,20 +216,9 @@ namespace MusicPlayer.Services
 
         public PlaybackService()
         {
-            _player = new MediaPlayer();
-            _smtc = _player.SystemMediaTransportControls;
-
-            _smtc.IsEnabled = true;
-            _smtc.IsPlayEnabled = true;
-            _smtc.IsPauseEnabled = true;
-            _smtc.IsNextEnabled = true;
-            _smtc.IsPreviousEnabled = true;
-            _smtc.ButtonPressed += OnSmtcButtonPressed;
-
-            _player.MediaOpened += OnMediaOpened;
-            _player.MediaEnded += OnMediaEnded;
-            _player.MediaFailed += OnMediaFailed;
-
+            // 注意：这里**不**创建 MediaPlayer。真正需要时由 EnsurePlayer() 懒创建：
+            // 首次播放、或用户在未播放时调整音量/歌词偏移。SMTC 依附于 MediaPlayer，
+            // 因此也一起延后——未播放前系统媒体浮出控件本来也没有内容可显示。
             // 33ms（约 30Hz）：歌词行切换（含逐字歌词的短行）仍能被及时捕获，
             // 同时把 UI 线程唤醒次数从 50 次/秒降到 30 次/秒；每次 tick 仅两次二分查找，
             // 位置文本的格式化已按秒去重。
@@ -230,6 +227,37 @@ namespace MusicPlayer.Services
                 Interval = TimeSpan.FromMilliseconds(33)
             };
             _positionTimer.Tick += OnPositionTick;
+        }
+
+        /// <summary>
+        /// 懒创建播放器与系统媒体控件。重复调用安全；返回的实例在本次会话内一直复用。
+        /// 测得首播时媒体管线会一次性涨 100MB+，把它推迟到"真的要出声"的那一刻。
+        /// </summary>
+        private MediaPlayer EnsurePlayer()
+        {
+            if (_player != null) return _player;
+
+            var player = new MediaPlayer();
+            _player = player;
+
+            var smtc = player.SystemMediaTransportControls;
+            _smtc = smtc;
+            smtc.IsEnabled = true;
+            smtc.IsPlayEnabled = true;
+            smtc.IsPauseEnabled = true;
+            smtc.IsNextEnabled = true;
+            smtc.IsPreviousEnabled = true;
+            smtc.ButtonPressed += OnSmtcButtonPressed;
+
+            player.MediaOpened += OnMediaOpened;
+            player.MediaEnded += OnMediaEnded;
+            player.MediaFailed += OnMediaFailed;
+            player.Volume = _volume;      // 未播放期间用户调过的音量在这里补上
+
+            // 延后创建后 SMTC 是全新的：之前记下的显示状态全部作废，等下一次 ApplyDisplay 重建。
+            _displayTypeInitialized = false;
+            _lastArtistText = null;
+            return player;
         }
 
         public void SetQueue(IEnumerable<Track> tracks, int startIndex = 0)
@@ -316,6 +344,29 @@ namespace MusicPlayer.Services
             return PlayTrackAsync(Queue[index]);
         }
 
+        /// <summary>
+        /// 只解析网络曲目的播放直链，不切换播放源、不改动任何播放状态。
+        /// 供宿主在"把搜索结果加入在线歌曲列表"之前做前置检查：返回 false 表示音源没能给出可用直链
+        /// （无版权、音源异常，或跨平台换源也失败）。解析成功后直链已写入音源服务的缓存，
+        /// 随后 PlayTrackAsync 会直接命中缓存，不会重复联网解析。
+        /// </summary>
+        public async Task<bool> TryResolveOnlineUrlAsync(Track track)
+        {
+            if (track == null || track.SourceKind != TrackSourceKind.OnlineMusic) return false;
+            var resolver = OnlineUrlResolver;
+            if (resolver == null) return false;
+            try
+            {
+                var (url, _) = await resolver(track).ConfigureAwait(true);
+                return !string.IsNullOrWhiteSpace(url);
+            }
+            catch (Exception ex)
+            {
+                DiagLog.Log("Play", "pre-resolve failed: " + ex.Message);
+                return false;
+            }
+        }
+
         public async Task PlayTrackAsync(Track track)
         {
             if (track == null) return;
@@ -354,7 +405,10 @@ namespace MusicPlayer.Services
             // 一直持有一个已 Dispose 的 MediaSource，MF 拓扑会多留一份原生缓冲
             // （实测连切歌曲后私有内存回落变慢）。此刻 _switchingSource 为 true，
             // 由此产生的 MediaFailed 会被忽略，不会误判成直链失效。
-            try { _player.Source = null; } catch { /* 断开失败不影响后续换源 */ }
+            if (_player != null)
+            {
+                try { _player.Source = null; } catch { /* 断开失败不影响后续换源 */ }
+            }
             oldSource?.Dispose();
 
             // ---- 根据 Track.SourceKind 解析 MediaSource ----
@@ -437,7 +491,8 @@ namespace MusicPlayer.Services
 
             // ---- 加载封面图 ----
             ApplyDisplay(track.Artist);
-            _player.Source = _currentSource;
+            // 到这里才真正需要播放器：懒创建并把之前记下的音量补上
+            EnsurePlayer().Source = _currentSource;
             // 换源会把 SMTC 的上/下一首标志重置为 false，必须在此之后重新声明，
             // 否则任务栏/系统媒体浮出控件里的切歌按钮会被禁用
             UpdateSmtcSkipFlags();
@@ -469,9 +524,9 @@ namespace MusicPlayer.Services
             _currentThumbRef = thumb.smtc;
             ApplyDisplay(track.Artist);
 
-            _player.Play();
+            EnsurePlayer().Play();
             IsPlaying = true;
-            _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
+            if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
             _positionTimer.Start();
 
             EvaluateLyrics(TimeSpan.Zero);
@@ -531,7 +586,7 @@ namespace MusicPlayer.Services
             _currentThumbRef = cover.smtc;
 
             ApplyDisplay(track.Artist);
-            _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
+            if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
             EvaluateLyrics(TimeSpan.Zero);
             TrackChanged?.Invoke(track, art, artLarge);
             IsPlayingChanged?.Invoke(false);
@@ -546,18 +601,18 @@ namespace MusicPlayer.Services
                 _ = PlayTrackAsync(_currentTrack);
                 return;
             }
-            _player.Play();
+            _player?.Play();
             IsPlaying = true;
-            _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
+            if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
             _positionTimer.Start();
             IsPlayingChanged?.Invoke(true);
         }
 
         public void Pause()
         {
-            _player.Pause();
+            _player?.Pause();
             IsPlaying = false;
-            _smtc.PlaybackStatus = MediaPlaybackStatus.Paused;
+            if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Paused;
             _positionTimer.Stop();
             IsPlayingChanged?.Invoke(false);
         }
@@ -587,7 +642,7 @@ namespace MusicPlayer.Services
             {
                 // Reached the end of the queue with no repeat: stop playback.
                 IsPlaying = false;
-                _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
+                if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
                 _positionTimer.Stop();
                 IsPlayingChanged?.Invoke(false);
                 return;
@@ -771,7 +826,7 @@ namespace MusicPlayer.Services
         public void Seek(TimeSpan position)
         {
             if (_currentTrack == null) return;
-            _player.Position = position;
+            if (_player != null) _player.Position = position;
             EvaluateLyrics(position);
             PositionChanged?.Invoke(position, GetDuration());
         }
@@ -785,6 +840,7 @@ namespace MusicPlayer.Services
         /// </summary>
         private void UpdateSmtcSkipFlags()
         {
+            if (_smtc == null) return;   // 播放器尚未创建：创建时会重新声明
             bool canSkip = Queue.Count > 1;
             _smtc.IsNextEnabled = canSkip;
             _smtc.IsPreviousEnabled = canSkip;
@@ -797,6 +853,9 @@ namespace MusicPlayer.Services
         /// </summary>
         private void ApplyDisplay(string artistText)
         {
+            // 未创建播放器时也要记住最近一次文案，等播放器创建后由第一次 ApplyDisplay 补推。
+            _lastArtistText = artistText;
+            if (_smtc == null) return;
             try
             {
                 if (!_displayTypeInitialized)
@@ -814,7 +873,6 @@ namespace MusicPlayer.Services
                 if (_currentThumbRef != null)
                     _smtc.DisplayUpdater.Thumbnail = _currentThumbRef;
                 _smtc.DisplayUpdater.Update();
-                _lastArtistText = artistText;
             }
             catch { /* non-fatal */ }
         }
@@ -830,7 +888,7 @@ namespace MusicPlayer.Services
 
         private void OnPositionTick(object? sender, EventArgs e)
         {
-            if (_currentTrack == null) return;
+            if (_currentTrack == null || _player == null) return;
             var pos = _player.Position;
             PositionChanged?.Invoke(pos, GetDuration());
             EvaluateLyrics(pos);
@@ -896,9 +954,11 @@ namespace MusicPlayer.Services
         {
             if (_currentTrack != null && _currentTrack.Duration > TimeSpan.Zero)
                 return _currentTrack.Duration;
+            var player = _player;
+            if (player == null) return TimeSpan.Zero;   // 还没播过：不为了读时长去创建播放器
             try
             {
-                var nat = _player.NaturalDuration;
+                var nat = player.NaturalDuration;
                 return nat > TimeSpan.Zero ? nat : TimeSpan.Zero;
             }
             catch { return TimeSpan.Zero; }
@@ -930,7 +990,7 @@ namespace MusicPlayer.Services
 
             // Duration may only be known once the file is opened.
             if (_currentTrack != null && _currentTrack.Duration <= TimeSpan.Zero)
-                PositionChanged?.Invoke(_player.Position, GetDuration());
+                PositionChanged?.Invoke(Position, GetDuration());
 
             // Some Windows versions reset the SMTC display when a new item opens;
             // re-assert it so the title/cover don't vanish at the start of playback.
@@ -960,7 +1020,7 @@ namespace MusicPlayer.Services
                 return;
             }
 
-            _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
+            if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Stopped;
             IsPlaying = false;
             _positionTimer.Stop();
             Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
@@ -1227,14 +1287,18 @@ namespace MusicPlayer.Services
         public void Dispose()
         {
             _positionTimer.Stop();
-            _smtc.ButtonPressed -= OnSmtcButtonPressed;
-            _player.MediaOpened -= OnMediaOpened;
-            _player.MediaEnded -= OnMediaEnded;
-            _player.MediaFailed -= OnMediaFailed;
-            try { _smtc.PlaybackStatus = MediaPlaybackStatus.Closed; } catch { }
-            _player.Source = null;
+            // 播放器可能是懒创建过的，也可能从未创建：两条路径都要能安全退出
+            if (_smtc != null) _smtc.ButtonPressed -= OnSmtcButtonPressed;
+            if (_player != null)
+            {
+                _player.MediaOpened -= OnMediaOpened;
+                _player.MediaEnded -= OnMediaEnded;
+                _player.MediaFailed -= OnMediaFailed;
+            }
+            try { if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Closed; } catch { }
+            if (_player != null) _player.Source = null;
             _currentSource?.Dispose();
-            _player.Dispose();
+            _player?.Dispose();
         }
     }
 }

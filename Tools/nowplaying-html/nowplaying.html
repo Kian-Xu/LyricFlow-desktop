@@ -1,0 +1,1716 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LyricFlow-专属壁纸</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --fg: #ffffff;
+    --muted: rgba(255, 255, 255, .64);
+    --faint: rgba(255, 255, 255, .36);
+    --accent: #8ec8ff;
+    --accent2: #c9a7ff;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  /* 壁纸内置字体：阿里巴巴普惠体（随壁纸目录一起分发） */
+  @font-face {
+    font-family: "Alibaba PuHuiTi";
+    src: url("Alibaba-PuHuiTi-Regular.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "Alibaba PuHuiTi";
+    src: url("Alibaba-PuHuiTi-Bold.ttf") format("truetype");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  body {
+    overflow: hidden;
+    color: var(--fg);
+    font-family: "Alibaba PuHuiTi", "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    background: #05070d;
+  }
+
+  /* 壁纸画布整体容器：低音色差滤镜作用在它上面 */
+  #world {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  /* 背景缩放层：跟随低音放大，内部两层背景负责交叉淡入 */
+  #bgStage {
+    position: fixed;
+    inset: 0;
+    transform-origin: center;
+    will-change: transform;
+  }
+
+  /* ---- 背景：双层交叉淡入，默认使用随包图片，可在壁纸属性里更换 ---- */
+  .bg {
+    position: fixed;
+    inset: -3%;
+    background-color: #05070d;
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+    opacity: 0;
+    transform: scale(1.02);
+    transition: opacity 1.1s ease;
+    animation: bgDrift 70s ease-in-out infinite alternate;
+    will-change: opacity, transform;
+  }
+
+  .bg.show { opacity: 1; }
+
+  /* 音频流体背景：由封面色板生成的柔光色块，随低音缓慢流动 */
+  #fluidBg {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    opacity: 0;
+    transition: opacity 1.1s ease;
+    pointer-events: none;
+  }
+
+  body.fluid #fluidBg { opacity: 1; }
+
+  /* 流体模式下隐藏图片背景层 */
+  body.fluid .bg { opacity: 0; }
+
+  #bgA { background-image: url('default-background.jpg'); }
+
+  @keyframes bgDrift {
+    0%   { transform: scale(1.02) translate3d(0, 0, 0); }
+    100% { transform: scale(1.08) translate3d(0, -1.2%, 0); }
+  }
+
+  /* 未播放（含暂停）时：背景在 1 ~ 1.07 之间缓慢呼吸，一个完整来回 10 秒（单程 8 秒） */
+  body.idle .bg {
+    animation: bgIdle 8s ease-in-out infinite alternate;
+  }
+
+  @keyframes bgIdle {
+    0%   { transform: scale(1); }
+    100% { transform: scale(1.07); }
+  }
+
+  /* 压暗层：保证封面、歌词在任何背景图上都清晰可读 */
+  #scrim {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(120% 90% at 50% 32%, rgba(3, 5, 12, .04) 0%, rgba(3, 5, 12, .30) 55%, rgba(3, 5, 12, .70) 100%),
+      linear-gradient(180deg, rgba(3, 5, 12, .40) 0%, rgba(3, 5, 12, 0) 26%, rgba(3, 5, 12, 0) 56%, rgba(3, 5, 12, .55) 84%, rgba(3, 5, 12, .82) 100%);
+    transition: opacity 1.1s ease;
+  }
+
+  /* 流体背景模式下移除上下黑色渐变遮罩，图片背景不受影响 */
+  body.fluid #scrim { opacity: 0; }
+
+  /* ---- 音频频谱：底部全宽画布，由壁纸引擎的音频回调驱动 ---- */
+  #spectrum {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    width: 100vw;
+    height: 24vh;
+    display: block;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  /* 顶部倒置频谱：同一套数据垂直翻转 */
+  #spectrumTop {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100vw;
+    height: 24vh;
+    display: block;
+    z-index: 2;
+    pointer-events: none;
+    transform: scaleY(-1);
+  }
+
+  /* 飘雪层：盖在内容上方，不拦截鼠标 */
+  #snow {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  /* ---- 歌曲信息 ---- */
+  .stage {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(20px, 4vh, 56px) clamp(24px, 5vw, 96px) clamp(64px, 14vh, 140px);
+  }
+
+  #app {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(10px, 1.6vh, 18px);
+    width: min(94vw, 980px);
+    max-height: 100%;
+    text-align: center;
+  }
+
+  /* 固定尺寸占位：封面大小只改变视觉尺寸，不参与 flex 布局，避免把歌名/歌词往下挤 */
+  #coverSlot {
+    position: relative;
+    width: clamp(154px, 31.2vh, 283px);
+    aspect-ratio: 1;
+    flex: none;
+    transition: opacity .22s ease;
+  }
+
+  /* 切歌时封面与文字整体淡出淡入（不位移） */
+  #coverSlot.swapping,
+  #meta.swapping {
+    opacity: 0;
+  }
+
+  #meta { transition: opacity .22s ease; }
+
+  #coverWrap {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    /* 大小由布局尺寸控制（而不是 transform 缩放），让浏览器按目标尺寸重新高质量重采样 */
+    width: calc(100% * var(--cover-scale, 1));
+    aspect-ratio: 1;
+    transform-origin: center;
+    will-change: transform;
+    border-radius: clamp(18px, 2.4vh, 28px);
+    overflow: hidden;
+    background: linear-gradient(145deg, rgba(42, 53, 80, .92), rgba(20, 25, 36, .92));
+    box-shadow:
+      0 24px 70px rgba(0, 0, 0, .55),
+      0 0 0 1px rgba(255, 255, 255, .08) inset;
+  }
+
+  #coverFallback {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(40px, 8vh, 72px);
+    color: rgba(255, 255, 255, .26);
+  }
+
+  #cover {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: none;
+  }
+
+  /* 歌曲名/专辑等文本整体下移自身高度的 20%（位置与大小由壁纸属性在 JS 中叠加） */
+  #meta { min-width: 0; max-width: 100%; }
+
+  #title {
+    margin: 0;
+    font-size: clamp(24px, 4.4vh, 46px);
+    font-weight: 700;
+    line-height: 1.22;
+    letter-spacing: .01em;
+    text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  #artist {
+    margin-top: .42em;
+    font-size: clamp(14px, 2.2vh, 21px);
+    color: var(--muted);
+    text-shadow: 0 1px 8px rgba(0, 0, 0, .38);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #album {
+    margin-top: .24em;
+    font-size: clamp(11px, 1.6vh, 14px);
+    color: var(--faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #lyrics {
+    /* 歌词处默认的行间距；主行与译文之间另用更小的一档（见 #lyricTranslation） */
+    --lyric-gap: clamp(8px, 1.5vh, 16px);
+    --lyric-gap-tight: clamp(4px, 0.8vh, 8px);
+    width: 100%;
+    min-height: clamp(104px, 21vh, 210px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--lyric-gap);
+    padding: 0 6px;
+    text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+  }
+
+  .lyric-line {
+    font-size: clamp(14px, 2.1vh, 20px);
+    color: var(--faint);
+    line-height: 1.45;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    transition: color .25s ease, opacity .25s ease;
+    opacity: .9;
+  }
+
+  /* 切句时先整体淡出，换词后再淡入（不做位移） */
+  #lyrics.swapping .lyric-line {
+    opacity: 0;
+  }
+
+  #lyricNow {
+    font-size: clamp(21px, 3.9vh, 37px);
+    font-weight: 700;
+    color: var(--fg);
+    line-height: 1.38;
+    letter-spacing: .01em;
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  #lyricNow.idle { color: var(--muted); font-weight: 400; }
+
+  #lyricTranslation {
+    font-size: clamp(12px, 1.8vh, 17px);
+    color: var(--accent);
+    opacity: .92;
+    line-height: 1.4;
+    min-height: 0;
+    /* 译文紧贴主行：抵消掉一部分 flex 间隙，让两者间距比常规行距小一档 */
+    margin-top: calc(var(--lyric-gap-tight) - var(--lyric-gap));
+  }
+
+  /* 没有译文时不调整间距，保持原来的行距 */
+  #lyricTranslation:empty { margin-top: 0; }
+
+  /* 抢唱 / 合唱歌词：主歌词下方独立一行，正在唱时淡入，唱完淡出。
+     原文与译文作为一组整体淡入淡出（透明度放在外层，避免译文单独闪烁） */
+  #lyricSubWrap {
+    opacity: 0;
+    transition: opacity .28s ease;
+    max-width: 100%;
+  }
+
+  #lyricSubWrap.show { opacity: .95; }
+
+  #lyricSub {
+    font-size: clamp(12px, 1.9vh, 18px);
+    color: var(--muted);
+    line-height: 1.4;
+    min-height: 1.4em;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* 副行歌词的译文：字号更小、颜色同主译文，紧跟副行原文 */
+  #lyricSubTranslation {
+    font-size: clamp(10px, 1.5vh, 14px);
+    color: var(--accent);
+    opacity: .92;
+    line-height: 1.35;
+    min-height: 0;
+    margin-top: clamp(2px, .35vh, 4px);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* 没有译文时不占高度，避免副行下方多出空白 */
+  #lyricSubTranslation:empty { display: none; }
+
+  /* 连接状态：固定在左上角；已连接时只保留一个小绿点 */
+  #status {
+    position: fixed;
+    top: 18px;
+    left: 20px;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: clamp(10px, 1.5vh, 12px);
+    color: rgba(255, 255, 255, .42);
+    pointer-events: none;
+  }
+
+  #status.online #statusText { display: none; }
+
+  /* 时钟：默认在中上部居中，位置和大小可由壁纸属性调整 */
+  #clock {
+    position: absolute;
+    top: clamp(24px, 4vh, 56px);
+    left: 50%;
+    transform: translateX(-50%);
+    transform-origin: top center;
+    font-size: clamp(22px, 3.2vh, 44px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .04em;
+    color: rgba(255, 255, 255, .92);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+  }
+
+
+  #status .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ff6b6b;
+    box-shadow: 0 0 10px rgba(255, 107, 107, .8);
+    transition: background .2s ease, box-shadow .2s ease;
+  }
+
+  #status.online .dot {
+    background: #4ade80;
+    box-shadow: 0 0 10px rgba(74, 222, 128, .8);
+  }
+
+  @media (max-height: 620px) {
+    #coverSlot { width: clamp(110px, 21.6vh, 180px); }
+    #lyrics { min-height: 82px; }
+    #spectrum { height: 20vh; }
+    #spectrumTop { height: 20vh; }
+  }
+</style>
+</head>
+<body class="idle">
+  <!-- 低音色差：红/绿/蓝三通道分别向上、左下、右下偏移后重新合成，偏移量由 JS 按低音强度实时调整 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="chroma" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feColorMatrix in="SourceGraphic" type="matrix"
+        values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="red" />
+      <feOffset id="chromaRed" in="red" dx="0" dy="0" result="redShift" />
+      <feColorMatrix in="SourceGraphic" type="matrix"
+        values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="green" />
+      <feOffset id="chromaGreen" in="green" dx="0" dy="0" result="greenShift" />
+      <feColorMatrix in="SourceGraphic" type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="blue" />
+      <feOffset id="chromaBlue" in="blue" dx="0" dy="0" result="blueShift" />
+      <feBlend in="redShift" in2="greenShift" mode="screen" result="rg" />
+      <feBlend in="rg" in2="blueShift" mode="screen" />
+    </filter>
+  </svg>
+
+  <div id="world">
+    <!-- 壁纸背景（默认图片 / 用户自定义图片），外层跟随低音缩放 -->
+    <div id="bgStage">
+      <div class="bg show" id="bgA"></div>
+      <div class="bg" id="bgB"></div>
+      <canvas id="fluidBg"></canvas>
+    </div>
+    <div id="scrim"></div>
+
+    <!-- 音频响应频谱：底部 + 顶部倒置 -->
+    <canvas id="spectrum"></canvas>
+    <canvas id="spectrumTop"></canvas>
+
+    <main class="stage">
+    <div id="clock"><span id="clockTime">--:--:--</span></div>
+    <section id="app">
+      <div id="coverSlot">
+        <div id="coverWrap">
+          <div id="coverFallback">♪</div>
+          <img id="cover" alt="" />
+        </div>
+      </div>
+
+      <div id="meta">
+        <h1 id="title">未在播放</h1>
+        <div id="artist">等待 LyricFlow 播放音乐…</div>
+        <div id="album"></div>
+      </div>
+
+      <div id="lyrics">
+        <div class="lyric-line" id="lyricNow">正在连接本地端口…</div>
+        <div class="lyric-line" id="lyricTranslation"></div>
+        <div id="lyricSubWrap">
+          <div id="lyricSub"></div>
+          <div id="lyricSubTranslation"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <!-- 连接状态：放在低音色差滤镜之外，固定在左上角 -->
+  <div id="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+
+  <!-- 飘雪 -->
+  <canvas id="snow"></canvas>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // 数据源：默认直连 LyricFlow 的本地端口。
+  // 可用 nowplaying.html?port=51888 或 ?api=http://127.0.0.1:51888 覆盖地址。
+  // ---------------------------------------------------------------------------
+  var DEFAULT_PORT = 51888;
+  var params = new URLSearchParams(location.search);
+  var API = params.get('api') || ('http://127.0.0.1:' + (params.get('port') || DEFAULT_PORT));
+
+  var el = {
+    cover: document.getElementById('cover'),
+    coverFallback: document.getElementById('coverFallback'),
+    coverSlot: document.getElementById('coverSlot'),
+    title: document.getElementById('title'),
+    artist: document.getElementById('artist'),
+    album: document.getElementById('album'),
+    meta: document.getElementById('meta'),
+    now: document.getElementById('lyricNow'),
+    translation: document.getElementById('lyricTranslation'),
+    subWrap: document.getElementById('lyricSubWrap'),
+    sub: document.getElementById('lyricSub'),
+    subTrans: document.getElementById('lyricSubTranslation'),
+    lyrics: document.getElementById('lyrics'),
+    clock: document.getElementById('clock'),
+    clockTime: document.getElementById('clockTime'),
+    status: document.getElementById('status'),
+    statusText: document.getElementById('statusText')
+  };
+
+  var worldEl = document.getElementById('world');
+  var bgStage = document.getElementById('bgStage');
+  var coverWrapEl = document.getElementById('coverWrap');
+
+  // ---------------------------------------------------------------------------
+  // 壁纸背景：默认图片 + 用户在壁纸属性里选择的图片（交叉淡入切换）
+  // ---------------------------------------------------------------------------
+  var DEFAULT_BG = 'default-background.jpg';
+  var bgA = document.getElementById('bgA');
+  var bgB = document.getElementById('bgB');
+  var bgFront = bgA;
+  var currentBgUrl = DEFAULT_BG;
+  var bgToken = 0;
+
+  function setBackground(url) {
+    if (!url) url = DEFAULT_BG;
+    if (url === currentBgUrl) return;
+
+    var token = ++bgToken;
+    var next = bgFront === bgA ? bgB : bgA;
+    var probe = new Image();
+    probe.onload = function () {
+      if (token !== bgToken) return;
+      next.style.backgroundImage = 'url("' + url.replace(/"/g, '\\"') + '")';
+      next.classList.add('show');
+      bgFront.classList.remove('show');
+      bgFront = next;
+      currentBgUrl = url;
+    };
+    probe.onerror = function () {
+      // 用户图片读不到时回退到默认背景
+      if (token === bgToken && url !== DEFAULT_BG) setBackground(DEFAULT_BG);
+    };
+    probe.src = url;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 壁纸引擎用户属性：backgroundimage 为图片文件属性，未设置时使用默认图片
+  // ---------------------------------------------------------------------------
+  // 壁纸用户属性（可在壁纸引擎属性面板里调整）
+  var settings = {
+    wallpaperType: 'image', // 壁纸类型：image = 图片背景，fluid = 音频流体背景
+    backgroundPulse: 0.10,  // 背景跟随低音的缩放幅度 0 ~ 0.5
+    coverPulse: 0.08,       // 封面跟随低音的缩放幅度 0 ~ 0.3
+    chromatic: true,        // 低音色差效果
+    snow: true,             // 飘雪
+    lyricFade: true,        // 歌词切句淡入淡出
+    // 版式：位置为像素偏移，大小为基础尺寸的倍数
+    coverScale: 1, coverX: 0, coverY: 0,
+    lyricsScale: 1, lyricsX: 0, lyricsY: 0,
+    metaScale: 1, metaX: 0, metaY: 0,
+    clockShow: true, clockScale: 1, clockX: 0, clockY: 0,
+    spectrumShow: true, spectrumFollowCover: false,
+    spectrumCoherence: 0.5,  // 频谱相邻条之间的连贯度 0 ~ 1
+    spectrumColor: { r: 142, g: 200, b: 255 }
+  };
+
+  function clampNumber(value, min, max, fallback) {
+    var n = Number(value);
+    if (!isFinite(n)) return fallback;
+    return Math.min(Math.max(n, min), max);
+  }
+
+  function parseSpectrumColor(value) {
+    var parts = String(value || '').trim().split(/[\s,]+/).map(Number);
+    if (parts.length >= 3 && parts.every(function (n) { return isFinite(n); })) {
+      // 官方文档：color 属性返回 0~1 的浮点值，需 ×255 转成 0~255
+      return {
+        r: Math.min(255, Math.max(0, Math.round(parts[0] * 255))),
+        g: Math.min(255, Math.max(0, Math.round(parts[1] * 255))),
+        b: Math.min(255, Math.max(0, Math.round(parts[2] * 255)))
+      };
+    }
+    return null;
+  }
+
+  window.wallpaperPropertyListener = {
+    applyUserProperties: function (properties) {
+      if (properties.wallpapertype) {
+        settings.wallpaperType = properties.wallpapertype.value === 'fluid' ? 'fluid' : 'image';
+        applyWallpaperType();
+      }
+      if (properties.backgroundimage) {
+        var value = properties.backgroundimage.value;
+        if (!value) {
+          setBackground(DEFAULT_BG);
+        } else {
+          // 壁纸引擎返回的是本机路径（如 C:/Pictures/bg.jpg），需要加 file:/// 前缀；
+          // 已经是完整 URL（file/http/data）时直接使用。
+          var resolved = /^(file|https?|data|blob):/i.test(value) ? value : 'file:///' + value;
+          setBackground(resolved);
+        }
+      }
+      if (properties.backgroundpulse) {
+        settings.backgroundPulse = clampNumber(properties.backgroundpulse.value, 0, 0.5, settings.backgroundPulse);
+      }
+      if (properties.coverpulse) {
+        settings.coverPulse = clampNumber(properties.coverpulse.value, 0, 0.3, settings.coverPulse);
+      }
+      if (properties.chromatic) {
+        settings.chromatic = !!properties.chromatic.value;
+        if (!settings.chromatic) disableChroma();
+      }
+      if (properties.snow) {
+        settings.snow = !!properties.snow.value;
+        if (settings.snow) resizeSnow(); else clearSnow();
+      }
+      if (properties.lyricfade) {
+        settings.lyricFade = !!properties.lyricfade.value;
+        if (!settings.lyricFade) {
+          // 关闭时立即结束正在进行的淡出，避免歌词停留在透明状态
+          clearTimeout(lyricSwapTimer);
+          commitLyric();
+          el.lyrics.classList.remove('swapping');
+        }
+      }
+      if (properties.coversize) {
+        settings.coverScale = clampNumber(properties.coversize.value, 0.5, 2, settings.coverScale);
+      }
+      if (properties.coverx) {
+        settings.coverX = clampNumber(properties.coverx.value, -1000, 1000, settings.coverX);
+      }
+      if (properties.covery) {
+        settings.coverY = clampNumber(properties.covery.value, -600, 600, settings.coverY);
+      }
+      if (properties.lyricsize) {
+        settings.lyricsScale = clampNumber(properties.lyricsize.value, 0.5, 2, settings.lyricsScale);
+      }
+      if (properties.lyricx) {
+        settings.lyricsX = clampNumber(properties.lyricx.value, -1000, 1000, settings.lyricsX);
+      }
+      if (properties.lyricy) {
+        settings.lyricsY = clampNumber(properties.lyricy.value, -600, 600, settings.lyricsY);
+      }
+      if (properties.metasize) {
+        settings.metaScale = clampNumber(properties.metasize.value, 0.5, 2, settings.metaScale);
+      }
+      if (properties.metax) {
+        settings.metaX = clampNumber(properties.metax.value, -1000, 1000, settings.metaX);
+      }
+      if (properties.metay) {
+        settings.metaY = clampNumber(properties.metay.value, -600, 600, settings.metaY);
+      }
+      if (properties.clock) {
+        settings.clockShow = !!properties.clock.value;
+      }
+      if (properties.clocksize) {
+        settings.clockScale = clampNumber(properties.clocksize.value, 0.5, 2, settings.clockScale);
+      }
+      if (properties.clockx) {
+        settings.clockX = clampNumber(properties.clockx.value, -1000, 1000, settings.clockX);
+      }
+      if (properties.clocky) {
+        settings.clockY = clampNumber(properties.clocky.value, -600, 600, settings.clockY);
+      }
+      if (properties.spectrumcolor) {
+        var sc = parseSpectrumColor(properties.spectrumcolor.value);
+        if (sc) settings.spectrumColor = sc;
+        rebuildSpectrumGradient();
+      }
+      if (properties.spectrumfollowcover) {
+        settings.spectrumFollowCover = !!properties.spectrumfollowcover.value;
+        rebuildSpectrumGradient();
+      }
+      if (properties.spectrumshow) {
+        settings.spectrumShow = !!properties.spectrumshow.value;
+        applySpectrumVisibility();
+      }
+      if (properties.spectrumcoherence) {
+        settings.spectrumCoherence = clampNumber(properties.spectrumcoherence.value, 0, 1, settings.spectrumCoherence);
+      }
+      applyLayout();
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 音频频谱：壁纸引擎每个声道提供 64 段频率音量（0.0 - 1.0）
+  // ---------------------------------------------------------------------------
+  var BAND_COUNT = 64;
+  var levelL = new Float32Array(BAND_COUNT);
+  var levelR = new Float32Array(BAND_COUNT);
+  var drawL = new Float32Array(BAND_COUNT);
+  var drawR = new Float32Array(BAND_COUNT);
+  var smoothTmp = new Float32Array(BAND_COUNT);
+  var targetL = new Float32Array(BAND_COUNT);
+  var targetR = new Float32Array(BAND_COUNT);
+  var bassLevel = 0;          // 低频能量（0~1，已平滑），驱动缩放/色差
+
+  function makeSpectrumView(canvas) {
+    return { canvas: canvas, ctx: canvas.getContext('2d'), width: 0, height: 0, gradient: null };
+  }
+
+  var spectrumBottom = makeSpectrumView(document.getElementById('spectrum'));
+  var spectrumTop = makeSpectrumView(document.getElementById('spectrumTop'));
+
+  function spectrumBaseColor() {
+    if (settings.spectrumFollowCover && fluidTargetColors && fluidTargetColors.length) {
+      var c = fluidTargetColors[0];
+      return { r: Math.round(c[0]), g: Math.round(c[1]), b: Math.round(c[2]) };
+    }
+    return settings.spectrumColor;
+  }
+
+  // 频谱当前实际显示的颜色：每帧向目标色插值，颜色切换时平滑渐变
+  var spectrumShown = { r: 142, g: 200, b: 255 };
+
+  function updateSpectrumColor(dt) {
+    var target = spectrumBaseColor();
+    var k = 1 - Math.exp(-dt * 8);
+    spectrumShown.r += (target.r - spectrumShown.r) * k;
+    spectrumShown.g += (target.g - spectrumShown.g) * k;
+    spectrumShown.b += (target.b - spectrumShown.b) * k;
+    if (Math.abs(target.r - spectrumShown.r) < 0.5 &&
+        Math.abs(target.g - spectrumShown.g) < 0.5 &&
+        Math.abs(target.b - spectrumShown.b) < 0.5) {
+      spectrumShown.r = target.r;
+      spectrumShown.g = target.g;
+      spectrumShown.b = target.b;
+    }
+  }
+
+  function applySpectrumGradient(view) {
+    if (!view || !view.ctx || view.height <= 0) return;
+    var base = spectrumShown;
+    var r = Math.round(base.r), g = Math.round(base.g), b = Math.round(base.b);
+    var grad = view.ctx.createLinearGradient(0, view.height, 0, view.height * 0.1);
+    grad.addColorStop(0, 'rgba(' + r + ',' + g + ',' + b + ',.85)');
+    grad.addColorStop(.55, 'rgba(' + Math.round(r * .55 + 255 * .45) + ',' + Math.round(g * .55 + 255 * .45) + ',' + Math.round(b * .55 + 255 * .45) + ',.85)');
+    grad.addColorStop(1, 'rgba(255,255,255,.92)');
+    view.gradient = grad;
+  }
+
+  function rebuildSpectrumGradient() {
+    applySpectrumGradient(spectrumBottom);
+    applySpectrumGradient(spectrumTop);
+  }
+
+  function applySpectrumVisibility() {
+    var d = settings.spectrumShow ? '' : 'none';
+    spectrumBottom.canvas.style.display = d;
+    spectrumTop.canvas.style.display = d;
+  }
+
+  function resizeSpectrumView(view) {
+    var rect = view.canvas.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    view.width = Math.max(1, rect.width);
+    view.height = Math.max(1, rect.height);
+    view.canvas.width = Math.round(view.width * dpr);
+    view.canvas.height = Math.round(view.height * dpr);
+    view.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    applySpectrumGradient(view);
+  }
+
+  function resizeSpectrum() {
+    resizeSpectrumView(spectrumBottom);
+    resizeSpectrumView(spectrumTop);
+  }
+
+  function updateSpectrumLevels() {
+    for (var i = 0; i < BAND_COUNT; i++) {
+      // 上升快、回落慢，视觉上更顺滑
+      var riseL = targetL[i] > levelL[i] ? 0.55 : 0.16;
+      var riseR = targetR[i] > levelR[i] ? 0.55 : 0.16;
+      levelL[i] += (targetL[i] - levelL[i]) * riseL;
+      levelR[i] += (targetR[i] - levelR[i]) * riseR;
+      if (levelL[i] < 0.001) levelL[i] = 0;
+      if (levelR[i] < 0.001) levelR[i] = 0;
+    }
+
+    // 最低 8 段（低频/鼓点）的平均能量
+    var sum = 0;
+    for (var b = 0; b < 8; b++) sum += (levelL[b] + levelR[b]) * 0.5;
+    var bass = Math.min(1, sum / 8 * 1.6);
+    bassLevel += (bass - bassLevel) * (bass > bassLevel ? 0.5 : 0.12);
+
+    // 频谱连贯度：相邻条高度做加权平均，只影响绘制，不影响低音检测
+    smoothSpectrum(levelL, drawL, settings.spectrumCoherence);
+    smoothSpectrum(levelR, drawR, settings.spectrumCoherence);
+  }
+
+  function smoothSpectrum(src, dst, coherence) {
+    if (coherence <= 0) {
+      dst.set(src);
+      return;
+    }
+    // 自身与含自身的三点平均之间插值：coherence 越大越平滑（单调递增）。
+    // 连续应用两遍，高连贯度时相邻条几乎连成一体，低连贯度保持原样。
+    for (var i = 0; i < BAND_COUNT; i++) {
+      var p = i > 0 ? src[i - 1] : src[i];
+      var n = i < BAND_COUNT - 1 ? src[i + 1] : src[i];
+      smoothTmp[i] = src[i] + ((p + src[i] + n) / 3 - src[i]) * coherence;
+    }
+    for (var j = 0; j < BAND_COUNT; j++) {
+      var p2 = j > 0 ? smoothTmp[j - 1] : smoothTmp[j];
+      var n2 = j < BAND_COUNT - 1 ? smoothTmp[j + 1] : smoothTmp[j];
+      dst[j] = smoothTmp[j] + ((p2 + smoothTmp[j] + n2) / 3 - smoothTmp[j]) * coherence;
+    }
+  }
+
+  function drawSpectrumView(view) {
+    var ctx = view.ctx;
+    var w = view.width;
+    var h = view.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (!settings.spectrumShow) return;
+
+    // 每帧用插值后的颜色重建渐变，颜色切换时平滑过渡
+    applySpectrumGradient(view);
+
+    // 底部淡淡的一条基准线，避免无音频时画布看起来是空的
+    var base = spectrumShown;
+    ctx.fillStyle = 'rgba(' + Math.round(base.r) + ',' + Math.round(base.g) + ',' + Math.round(base.b) + ',.12)';
+    ctx.fillRect(0, h - 1, w, 1);
+
+    var centerX = w / 2;
+    var maxBarHeight = h * 0.9;
+    var step = w * 0.5 / BAND_COUNT;
+    var gap = Math.max(1.5, step * 0.22);
+    var barWidth = Math.max(2, step - gap);
+    var roundable = typeof ctx.roundRect === 'function';
+
+    ctx.fillStyle = view.gradient;
+
+    for (var i = 0; i < BAND_COUNT; i++) {
+      // 高频整体略微压低，让频谱轮廓更均衡
+      var tilt = 1 - i / BAND_COUNT * 0.35;
+      var hL = drawL[i] * tilt * maxBarHeight;
+      var hR = drawR[i] * tilt * maxBarHeight;
+
+      // 低频在中间，高频向两侧展开；左右声道分别驱动两侧
+      var xL = centerX - (i + 1) * step + gap / 2;
+      var xR = centerX + i * step + gap / 2;
+
+      if (hL > 1) {
+        if (roundable) {
+          ctx.beginPath();
+          ctx.roundRect(xL, h - hL, barWidth, hL, Math.min(barWidth / 2, 3));
+          ctx.fill();
+        } else {
+          ctx.fillRect(xL, h - hL, barWidth, hL);
+        }
+      }
+      if (hR > 1) {
+        if (roundable) {
+          ctx.beginPath();
+          ctx.roundRect(xR, h - hR, barWidth, hR, Math.min(barWidth / 2, 3));
+          ctx.fill();
+        } else {
+          ctx.fillRect(xR, h - hR, barWidth, hR);
+        }
+      }
+    }
+  }
+
+  function onWallpaperAudio(audioArray) {
+    if (!audioArray || audioArray.length < BAND_COUNT) return;
+    var stereo = audioArray.length >= BAND_COUNT * 2;
+    for (var i = 0; i < BAND_COUNT; i++) {
+      var left = Math.min(Math.max(audioArray[i] || 0, 0), 1);
+      var right = Math.min(Math.max((stereo ? audioArray[i + BAND_COUNT] : audioArray[i]) || 0, 0), 1);
+      targetL[i] = left;
+      targetR[i] = right;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 低音缩放：背景与封面各按自己的幅度随低频放大（低音越重，缩放越大）
+  // ---------------------------------------------------------------------------
+  function applyBassTransforms() {
+    bgStage.style.transform = 'scale(' + (1 + bassLevel * settings.backgroundPulse).toFixed(4) + ')';
+
+    // 基础大小由布局宽度（--cover-scale）承担，这里只叠加低音脉冲；-50% 用于在占位框内居中
+    var coverPulse = 1 + bassLevel * settings.coverPulse;
+    coverWrapEl.style.transform =
+      'translate(-50%, -50%) translate(' + settings.coverX.toFixed(1) + 'px,' + settings.coverY.toFixed(1) + 'px) scale(' +
+      coverPulse.toFixed(4) + ')';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 版式：封面/歌词/歌名艺术家/时钟各自独立的位置与大小
+  // ---------------------------------------------------------------------------
+  function applyLayout() {
+    // 封面大小走布局宽度，浏览器会按目标尺寸重新重采样，避免 transform 放大导致的像素化
+    coverWrapEl.style.setProperty('--cover-scale', settings.coverScale.toFixed(3));
+    // 歌名/艺术家保持此前“整体下移自身高度 20%”的默认观感
+    el.meta.style.transform =
+      'translate(' + settings.metaX.toFixed(1) + 'px,' + settings.metaY.toFixed(1) + 'px) scale(' +
+      settings.metaScale.toFixed(3) + ') translateY(20%)';
+    el.lyrics.style.transform =
+      'translate(' + settings.lyricsX.toFixed(1) + 'px,' + settings.lyricsY.toFixed(1) + 'px) scale(' +
+      settings.lyricsScale.toFixed(3) + ')';
+    // 先按 -50% 自身宽度居中，再叠加用户位移与缩放
+    el.clock.style.transform =
+      'translateX(-50%) translate(' + settings.clockX.toFixed(1) + 'px,' + settings.clockY.toFixed(1) + 'px) scale(' +
+      settings.clockScale.toFixed(3) + ')';
+    el.clock.style.display = settings.clockShow ? '' : 'none';
+  }
+
+  function updateClock() {
+    var d = new Date();
+    el.clockTime.textContent =
+      String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') +
+      ':' + String(d.getSeconds()).padStart(2, '0');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 低音色差：红/绿/蓝三通道分别向上、左下、右下偏移后重新合成，偏移量随低频能量增大
+  // ---------------------------------------------------------------------------
+  var chromaRed = document.getElementById('chromaRed');
+  var chromaGreen = document.getElementById('chromaGreen');
+  var chromaBlue = document.getElementById('chromaBlue');
+  var chromaActive = false;
+  var chromaOffset = -1;
+
+  function applyChroma(time) {
+    if (!settings.chromatic) {
+      disableChroma();
+      return;
+    }
+    // 幅度固定：低音满时为 4px；不做量化，亚像素连续变化保证动画流畅
+    var offset = bassLevel * 4;
+    // 关闭时略迟滞，避免低音在阈值附近来回导致闪烁
+    if (offset < (chromaActive ? 0.15 : 0.25)) {
+      disableChroma();
+      return;
+    }
+    // 亚像素晃动：在低音驱动上叠加轻微的时间正弦微扰（±0.35px），让三通道持续流动
+    var o = Math.max(0, offset + Math.sin(time * 0.0016) * 0.35);
+
+    // 只写 3 位小数的亚像素偏移；值没变化就跳过，减少滤镜重绘
+    var key = (-o).toFixed(3) + ',' + o.toFixed(3);
+    if (key === chromaOffset) return;
+    chromaOffset = key;
+
+    // 三个通道朝不同方向分离：红向上、绿向左下、蓝向右下
+    chromaRed.setAttribute('dx', '0');
+    chromaRed.setAttribute('dy', (-o).toFixed(3));
+    chromaGreen.setAttribute('dx', (-o).toFixed(3));
+    chromaGreen.setAttribute('dy', o.toFixed(3));
+    chromaBlue.setAttribute('dx', o.toFixed(3));
+    chromaBlue.setAttribute('dy', o.toFixed(3));
+    if (!chromaActive) {
+      worldEl.style.filter = 'url(#chroma)';
+      chromaActive = true;
+    }
+  }
+
+  function disableChroma() {
+    chromaOffset = -1;
+    if (!chromaActive) return;
+    chromaActive = false;
+    worldEl.style.filter = '';
+    chromaRed.setAttribute('dx', '0');
+    chromaRed.setAttribute('dy', '0');
+    chromaGreen.setAttribute('dx', '0');
+    chromaGreen.setAttribute('dy', '0');
+    chromaBlue.setAttribute('dx', '0');
+    chromaBlue.setAttribute('dy', '0');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 音频流体背景：参考 AMLL 的 Mesh Gradient 背景思路
+  // 从封面提取主色，铺成缓慢流动、随低音放大的柔光色块
+  // ---------------------------------------------------------------------------
+  var fluidCanvas = document.getElementById('fluidBg');
+  var fluidCtx = fluidCanvas.getContext('2d');
+  var fluidWidth = 0;
+  var fluidHeight = 0;
+  var fluidClock = 0;
+  var fluidPaletteToken = 0;
+
+  var FLUID_BLOB_COUNT = 6;
+  var FLUID_DEFAULT_COLORS = [
+    [48, 82, 150], [104, 62, 168], [32, 132, 168],
+    [150, 58, 118], [46, 146, 132], [40, 54, 104]
+  ];
+  // 每个色块围绕自身锚点做慢速李萨如漂移
+  var FLUID_BLOBS = [
+    { ax: -0.26, ay: -0.28, speed: 0.55, phase: 0.0 },
+    { ax: 0.27, ay: -0.20, speed: 0.47, phase: 1.7 },
+    { ax: -0.30, ay: 0.22, speed: 0.41, phase: 3.1 },
+    { ax: 0.29, ay: 0.29, speed: 0.52, phase: 4.6 },
+    { ax: 0.00, ay: 0.04, speed: 0.33, phase: 2.4 },
+    { ax: 0.06, ay: -0.36, speed: 0.44, phase: 5.3 }
+  ];
+
+  function cloneFluidPalette(palette) {
+    var out = [];
+    for (var i = 0; i < FLUID_BLOB_COUNT; i++) {
+      var c = palette[i % palette.length];
+      out.push([c[0], c[1], c[2]]);
+    }
+    return out;
+  }
+
+  var fluidColors = cloneFluidPalette(FLUID_DEFAULT_COLORS);
+  var fluidTargetColors = cloneFluidPalette(FLUID_DEFAULT_COLORS);
+
+  function rgbCss(c, alpha) {
+    return 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' +
+      Math.round(c[2]) + ',' + alpha.toFixed(3) + ')';
+  }
+
+  // 增强饱和度并扩大亮度跨度，让色块颜色更丰富、更鲜艳
+  function vividFluidColor(r, g, b) {
+    var gray = r * 0.3 + g * 0.59 + b * 0.11;
+    r = gray + (r - gray) * 2.3;
+    g = gray + (g - gray) * 2.3;
+    b = gray + (b - gray) * 2.3;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b);
+    var l = (max + min) / 2;
+    if (l > 215) {
+      var k = 215 / l;
+      r *= k; g *= k; b *= k;
+    } else if (l < 48) {
+      var lift = 48 - l;
+      r += lift; g += lift; b += lift;
+    }
+    return [
+      Math.min(255, Math.max(0, r)),
+      Math.min(255, Math.max(0, g)),
+      Math.min(255, Math.max(0, b))
+    ];
+  }
+
+  // 把封面缩到 32×32，按色相分桶取出现最多的几种主色
+  function extractFluidPalette(img) {
+    var size = 32;
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, size, size);
+    var data = g.getImageData(0, 0, size, size).data;
+    var bins = [];
+    var i;
+    for (i = 0; i < 12; i++) bins.push({ weight: 0, r: 0, g: 0, b: 0 });
+
+    for (var p = 0; p < data.length; p += 4) {
+      var r = data[p], gg = data[p + 1], b = data[p + 2];
+      if (data[p + 3] < 128) continue;
+      var max = Math.max(r, gg, b), min = Math.min(r, gg, b);
+      if (max < 26) continue; // 跳过近黑像素
+      var delta = max - min;
+      var hue;
+      if (delta === 0) hue = 0;
+      else if (max === r) hue = ((gg - b) / delta + 6) % 6;
+      else if (max === gg) hue = (b - r) / delta + 2;
+      else hue = (r - gg) / delta + 4;
+      hue *= 60;
+      var sat = delta / max;
+      var weight = 0.2 + sat * 1.4 + (max / 255) * 0.2;
+      var bin = bins[Math.floor(hue / 30) % 12];
+      bin.weight += weight;
+      bin.r += r * weight;
+      bin.g += gg * weight;
+      bin.b += b * weight;
+    }
+
+    var colors = [];
+    for (i = 0; i < bins.length; i++) {
+      var bin = bins[i];
+      if (bin.weight <= 0) continue;
+      colors.push({
+        weight: bin.weight,
+        color: vividFluidColor(bin.r / bin.weight, bin.g / bin.weight, bin.b / bin.weight)
+      });
+    }
+    colors.sort(function (a, b) { return b.weight - a.weight; });
+    return colors.slice(0, FLUID_BLOB_COUNT).map(function (x) { return x.color; });
+  }
+
+  function updateFluidPalette(url) {
+    var token = ++fluidPaletteToken;
+    if (!url) {
+      fluidTargetColors = cloneFluidPalette(FLUID_DEFAULT_COLORS);
+      return;
+    }
+    var img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = function () {
+      if (token !== fluidPaletteToken) return;
+      try {
+        var colors = extractFluidPalette(img);
+        if (colors.length) fluidTargetColors = cloneFluidPalette(colors);
+        rebuildSpectrumGradient();
+      } catch (e) {
+        // 跨域污染等情况下保留默认配色
+      }
+    };
+    img.src = url;
+  }
+
+  function resizeFluid() {
+    if (!fluidCanvas) return;
+    // 柔和渐变不需要全分辨率：低分辨率渲染再放大，既省性能又自带模糊
+    var scale = Math.min(1, 1200 / Math.max(window.innerWidth, window.innerHeight));
+    fluidWidth = Math.max(2, Math.round(window.innerWidth * scale));
+    fluidHeight = Math.max(2, Math.round(window.innerHeight * scale));
+    fluidCanvas.width = fluidWidth;
+    fluidCanvas.height = fluidHeight;
+  }
+
+  function applyWallpaperType() {
+    var fluid = settings.wallpaperType === 'fluid';
+    document.body.classList.toggle('fluid', fluid);
+    if (fluid) {
+      resizeFluid();
+      updateFluidPalette(shownCoverUrl || '');
+    }
+  }
+
+  function drawFluid(dt) {
+    if (settings.wallpaperType !== 'fluid' || fluidWidth < 2) return;
+    var ctx = fluidCtx;
+    var w = fluidWidth, h = fluidHeight;
+    var i;
+
+    fluidClock += dt;
+    var t = fluidClock;
+    var bass = bassLevel;
+    var lerp = Math.min(1, dt * 1.5);
+    var base = [0, 0, 0];
+
+    // 颜色向目标色板平滑过渡，切歌时不会突然跳色
+    for (i = 0; i < FLUID_BLOB_COUNT; i++) {
+      var c = fluidColors[i], target = fluidTargetColors[i];
+      c[0] += (target[0] - c[0]) * lerp;
+      c[1] += (target[1] - c[1]) * lerp;
+      c[2] += (target[2] - c[2]) * lerp;
+      base[0] += c[0];
+      base[1] += c[1];
+      base[2] += c[2];
+    }
+    base[0] /= FLUID_BLOB_COUNT;
+    base[1] /= FLUID_BLOB_COUNT;
+    base[2] /= FLUID_BLOB_COUNT;
+
+    // 底色同样取封面主色的中间调（平均色适度压暗），不再是一片黑
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = rgbCss([base[0] * 0.55, base[1] * 0.55, base[2] * 0.55], 1);
+    ctx.fillRect(0, 0, w, h);
+
+    var diag = Math.sqrt(w * w + h * h) * 0.5;
+    var zoom = 1 + bass * 0.22;
+    var rotation = t * 0.12 + bass * 0.5;
+
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(rotation);
+    ctx.scale(zoom, zoom);
+    ctx.globalCompositeOperation = 'screen';
+
+    for (i = 0; i < FLUID_BLOB_COUNT; i++) {
+      var blob = FLUID_BLOBS[i];
+      var color = fluidColors[i];
+      var driftX = Math.sin(t * blob.speed + blob.phase) * 0.10;
+      var driftY = Math.cos(t * blob.speed * 0.83 + blob.phase * 1.4) * 0.10;
+      var cx = (blob.ax + driftX) * w;
+      var cy = (blob.ay + driftY) * h;
+      var radius = diag * (0.46 + 0.06 * Math.sin(t * blob.speed * 0.7 + blob.phase) + bass * 0.10);
+      var alpha = Math.min(1, 0.55 + bass * 0.18);
+      var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+      grad.addColorStop(0, rgbCss(color, alpha));
+      grad.addColorStop(0.55, rgbCss(color, alpha * 0.55));
+      grad.addColorStop(1, rgbCss(color, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 飘雪：随机大小、随机下落速度，画在最上层
+  // ---------------------------------------------------------------------------
+  var snowCanvas = document.getElementById('snow');
+  var snowCtx = snowCanvas.getContext('2d');
+  var snowFlakes = [];
+  var snowWidth = 0;
+  var snowHeight = 0;
+  var snowSprite = null;
+
+  // 预渲染一枚中心实、边缘虚化的雪花贴图，绘制时缩放复用
+  function getSnowSprite() {
+    if (snowSprite) return snowSprite;
+    var size = 64;
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var g = c.getContext('2d');
+    var grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grd.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    grd.addColorStop(.4, 'rgba(255, 255, 255, .8)');
+    grd.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, size, size);
+    snowSprite = c;
+    return c;
+  }
+
+  function newFlake(fromTop) {
+    var r = 0.8 + Math.random() * 2.6;                       // 半径 0.8 ~ 3.4
+    var speed = 16 + Math.random() * 74 + r * 6;             // 随机速度，大雪花略快
+    var angle = Math.random() * 22 * Math.PI / 180;          // 垂直 ~ 左下 22° 的随机角度
+    return {
+      x: Math.random() * snowWidth,
+      y: fromTop ? -r * 2 - Math.random() * snowHeight * 0.2 : Math.random() * snowHeight,
+      r: r,
+      vx: -Math.sin(angle) * speed,
+      vy: Math.cos(angle) * speed,
+      swingAmp: 2.5 + Math.random() * 6,                     // 低幅左右摇摆
+      swingFreq: 0.25 + Math.random() * 0.55,
+      phase: Math.random() * Math.PI * 2,
+      alpha: 0.22 + Math.random() * 0.6
+    };
+  }
+
+  function resizeSnow() {
+    var dpr = window.devicePixelRatio || 1;
+    snowWidth = Math.max(1, window.innerWidth);
+    snowHeight = Math.max(1, window.innerHeight);
+    snowCanvas.width = Math.round(snowWidth * dpr);
+    snowCanvas.height = Math.round(snowHeight * dpr);
+    snowCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    var target = Math.max(40, Math.min(180, Math.round(snowWidth * snowHeight / 16000)));
+    while (snowFlakes.length > target) snowFlakes.pop();
+    while (snowFlakes.length < target) snowFlakes.push(newFlake(false));
+  }
+
+  function clearSnow() {
+    snowFlakes.length = 0;
+    snowCtx.clearRect(0, 0, snowWidth, snowHeight);
+  }
+
+  function updateSnow(dt, time) {
+    if (!settings.snow) return;
+    snowCtx.clearRect(0, 0, snowWidth, snowHeight);
+
+    var sprite = getSnowSprite();
+    var seconds = time / 1000;
+
+    for (var i = 0; i < snowFlakes.length; i++) {
+      var f = snowFlakes[i];
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+
+      if (f.y - f.r > snowHeight) {
+        snowFlakes[i] = newFlake(true);
+        continue;
+      }
+      if (f.x < -f.r * 4) f.x = snowWidth + f.r * 4;
+      else if (f.x > snowWidth + f.r * 4) f.x = -f.r * 4;
+
+      var drawX = f.x + Math.sin(seconds * f.swingFreq * Math.PI * 2 + f.phase) * f.swingAmp;
+      var d = f.r * 6;
+
+      snowCtx.globalAlpha = f.alpha;
+      snowCtx.drawImage(sprite, drawX - d / 2, f.y - d / 2, d, d);
+    }
+
+    snowCtx.globalAlpha = 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 播放信息轮询（封面 / 歌名 / 艺术家 / 专辑 / 歌词）
+  // ---------------------------------------------------------------------------
+  var now = null;          // 最近一次 /api/now
+  var lyrics = [];         // 当前曲目歌词
+  var lyricsTrackId = -1;
+  // 会话 + 曲目编号：App 重启后 trackId 会从头计数，只用 trackId 会误判成同一首歌
+  var lastTrackKey = null;
+  var lastLyricIndex = -2;
+  var basePosition = 0;    // 最近一次服务端位置
+  var baseAt = 0;          // 该位置对应的本地时间戳
+  var connected = false;
+  var shownCoverUrl = '';  // 当前已显示封面的完整地址（服务端已带会话版本号）
+
+  function currentPosition() {
+    if (!now) return 0;
+    return now.isPlaying ? basePosition + (performance.now() - baseAt) / 1000 : basePosition;
+  }
+
+  function setConnected(ok) {
+    if (connected === ok) return;
+    connected = ok;
+    el.status.classList.toggle('online', ok);
+    el.statusText.textContent = ok
+      ? '已连接 · LyricFlow'
+      : '未连接 · 正在等待 LyricFlow（' + API.replace(/^https?:\/\//, '') + '）';
+  }
+
+  function setCover(url) {
+    updateFluidPalette(url || '');
+    if (!url) {
+      el.cover.style.display = 'none';
+      el.cover.removeAttribute('src');
+      el.coverFallback.style.display = 'flex';
+      shownCoverUrl = '';
+      return;
+    }
+    // 按完整地址判断：地址里带会话版本，重启软件后即使曲目编号相同也会重新加载
+    if (shownCoverUrl === url) return;
+    shownCoverUrl = url;
+    el.cover.onload = function () {
+      el.cover.style.display = 'block';
+      el.coverFallback.style.display = 'none';
+    };
+    el.cover.onerror = function () {
+      el.cover.style.display = 'none';
+      el.coverFallback.style.display = 'flex';
+    };
+    el.cover.src = url;
+  }
+
+  var lyricSwapTimer = 0;
+  var pendingLyric = null;
+
+  // 把等待中的歌词文本真正写入 DOM
+  function commitLyric() {
+    if (!pendingLyric) return;
+    var p = pendingLyric;
+    pendingLyric = null;
+    el.now.textContent = p.nowText;
+    el.translation.textContent = p.translationText;
+    el.now.classList.toggle('idle', p.idle);
+  }
+
+  function renderLyrics(index, fallbackText) {
+    var line = index >= 0 ? lyrics[index] : null;
+    var nowText = '', translationText = '', idle = false;
+
+    // 第一句开始前（以及无歌词/无歌曲时）不显示任何内容，只显示当前正在唱的歌词
+    if (line) {
+      nowText = line.text || '';
+      translationText = line.translation || '';
+    } else if (fallbackText) {
+      // 歌词数组还没就绪时，回退显示 /api/now 提供的当前歌词行
+      nowText = fallbackText;
+    }
+
+    if (nowText === el.now.textContent && translationText === el.translation.textContent) {
+      return;
+    }
+
+    // 先整体淡出，换词后再淡入，避免歌词瞬间跳变；关闭该属性时直接切换
+    clearTimeout(lyricSwapTimer);
+    pendingLyric = { nowText: nowText, translationText: translationText, idle: idle };
+    if (!settings.lyricFade) {
+      el.lyrics.classList.remove('swapping');
+      commitLyric();
+      return;
+    }
+    el.lyrics.classList.add('swapping');
+    lyricSwapTimer = setTimeout(function () {
+      commitLyric();
+      el.lyrics.classList.remove('swapping');
+    }, 200);
+  }
+
+  var metaTimer = 0;
+  var pendingMeta = null;
+  var shownMetaKey = '';
+  var metaReady = false;
+
+  // 把等待中的歌曲信息真正写入 DOM（封面此时才开始加载/切换）
+  function commitMeta() {
+    if (!pendingMeta) return;
+    var p = pendingMeta;
+    pendingMeta = null;
+    el.title.textContent = p.title;
+    el.artist.textContent = p.artist;
+    el.album.textContent = p.album;
+    setCover(p.coverUrl);
+  }
+
+  // 封面、歌曲名、艺术家、专辑变化时先整体淡出再淡入，固定节奏，不受歌词淡入淡出属性影响
+  function applyMeta(hasTrack, data) {
+    var title = hasTrack ? data.title : '未在播放';
+    var artist = hasTrack ? (data.artist || '未知艺术家') : '等待 LyricFlow 播放音乐…';
+    var album = hasTrack ? (data.album || '') : '';
+    var coverUrl = data.coverUrl || '';
+    var key = title + '\u0001' + artist + '\u0001' + album + '\u0001' + coverUrl;
+    if (key === shownMetaKey) return;
+    shownMetaKey = key;
+
+    // 提前预载新封面，尽量让淡入时图片已解码完成
+    if (coverUrl && coverUrl !== shownCoverUrl) {
+      var pre = new Image();
+      pre.src = coverUrl;
+    }
+
+    pendingMeta = { title: title, artist: artist, album: album, coverUrl: coverUrl };
+
+    if (!metaReady) {
+      // 首次内容直接显示，避免从空白淡入
+      metaReady = true;
+      commitMeta();
+      return;
+    }
+
+    clearTimeout(metaTimer);
+    el.meta.classList.add('swapping');
+    el.coverSlot.classList.add('swapping');
+    metaTimer = setTimeout(function () {
+      commitMeta();
+      el.meta.classList.remove('swapping');
+      el.coverSlot.classList.remove('swapping');
+    }, 200);
+  }
+
+  function applyNow(data) {
+    now = data;
+    basePosition = Number(data.position) || 0;
+    baseAt = performance.now();
+
+    var hasTrack = !!data.title;
+    // 没有歌曲或暂停时，背景切换到缓慢呼吸动画
+    document.body.classList.toggle('idle', !(hasTrack && data.isPlaying));
+    applyMeta(hasTrack, data);
+
+    var trackKey = (data.session || '') + '|' + data.trackId;
+    if (trackKey !== lastTrackKey) {
+      lastTrackKey = trackKey;
+      lyrics = [];
+      lyricsTrackId = -1;
+      lastLyricIndex = -2;
+    }
+
+    // 有歌词但尚未加载到本曲时，每轮重试拉取（歌词可能异步就绪）
+    if (hasTrack && data.hasLyrics && lyricsTrackId !== data.trackId) {
+      loadLyrics(data.trackId, data.session || '');
+    }
+
+    if (!lyrics.length) {
+      renderLyrics(data.lyricIndex, data.lyric);
+    }
+  }
+
+  function loadLyrics(trackId, session) {
+    fetch(API + '/api/lyrics', { cache: 'no-store' })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data || data.trackId !== trackId || (data.session || '') !== session) return;
+        if (!now || now.trackId !== trackId || (now.session || '') !== session) return;
+        var lines = Array.isArray(data.lines) ? data.lines : [];
+        // 只有拿到非空歌词才算加载成功；歌词未就绪时保持 lyricsTrackId 不变，等下一轮重试
+        if (lines.length) {
+          lyrics = lines;
+          lyricsTrackId = trackId;
+          lastLyricIndex = -2;
+        }
+      })
+      .catch(function () { /* 下一轮轮询会重试 */ });
+  }
+
+  function poll() {
+    fetch(API + '/api/now', { cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        setConnected(true);
+        applyNow(data);
+      })
+      .catch(function () {
+        setConnected(false);
+      });
+  }
+
+  // 找出 time <= position + lead 的最后一行
+  function findIndexAt(position, lead) {
+    var lo = 0;
+    var hi = lyrics.length - 1;
+    var result = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (lyrics[mid].time <= position + lead) {
+        result = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return result;
+  }
+
+  function findLyricIndex(position) {
+    // 开启淡入淡出时提前 0.10 秒切换，让淡出淡入的过渡落在换句时刻之前
+    return findIndexAt(position, settings.lyricFade ? 0.10 : 0.05);
+  }
+
+  // 该句唱完的时刻：优先用逐字句末，其次用下一句开始时间近似
+  function lyricEndAt(index) {
+    var line = lyrics[index];
+    if (!line) return 0;
+    if (typeof line.end === 'number') return line.end;
+    if (index + 1 < lyrics.length) return lyrics[index + 1].time;
+    return line.time + 5;
+  }
+
+  // 连续抢唱行按 A主→B副→C主→D副… 交替分配，直到抢唱结束
+  // 返回当前应显示在主行、副行的行下标（-1 表示该行留空）
+  function resolveLyricSlots(latest, position) {
+    if (latest < 0) return { main: -1, sub: -1 };
+    if (!lyrics[latest].duet) return { main: latest, sub: -1 };
+
+    // 找到本次抢唱段之前的主唱行作为锚点；整首都是抢唱时用第一行当锚点
+    var anchor = -1;
+    for (var i = latest - 1; i >= 0; i--) {
+      if (!lyrics[i].duet) { anchor = i; break; }
+    }
+    var start = anchor >= 0 ? anchor : 0;
+    var distance = latest - start;
+
+    if (distance % 2 === 0) {
+      // 偶数位落在主行，上一句仍在唱就放在副行
+      var sub = latest - 1;
+      if (sub < start || position >= lyricEndAt(sub)) sub = -1;
+      return { main: latest, sub: sub };
+    }
+
+    // 奇数位落在副行，主行继续显示上一句
+    return { main: latest - 1, sub: latest };
+  }
+
+  // 副歌词自己的一套淡入淡出状态，与主歌词互不影响；
+  // 原文与译文共用同一套状态，成组淡入淡出
+  var subState = 'hidden'; // hidden | out | shown
+  var subTarget = null;    // 等待写入的 { text, translation }
+  var subSwapTimer = 0;
+  var subClearTimer = 0;
+
+  // 把副行的原文与译文一起写入 DOM
+  function applySubText(target) {
+    el.sub.textContent = target.text || '';
+    el.subTrans.textContent = target.translation || '';
+  }
+
+  function setSubText(text, translation) {
+    translation = translation || '';
+    if (text) {
+      var next = { text: text, translation: translation };
+      // 正在等待淡出结束后换词：只更新目标文本
+      if (subSwapTimer) {
+        subTarget = next;
+        return;
+      }
+      if (subState === 'shown') {
+        if (el.sub.textContent === next.text && el.subTrans.textContent === next.translation) return;
+        // 内容变化：先淡出，再换词淡入
+        subState = 'out';
+        subTarget = next;
+        clearTimeout(subClearTimer);
+        subClearTimer = 0;
+        el.subWrap.classList.remove('show');
+        subSwapTimer = setTimeout(function () {
+          subSwapTimer = 0;
+          if (subTarget) applySubText(subTarget);
+          subState = 'shown';
+          el.subWrap.classList.add('show');
+        }, 220);
+        return;
+      }
+      // 隐藏状态：直接换词并淡入
+      clearTimeout(subClearTimer);
+      subClearTimer = 0;
+      applySubText(next);
+      subState = 'shown';
+      el.subWrap.classList.add('show');
+      return;
+    }
+
+    subTarget = null;
+    // 目标为空：淡出，动画结束后再清空文本
+    if (subState === 'hidden') {
+      if ((el.sub.textContent || el.subTrans.textContent) && !subClearTimer) {
+        subClearTimer = setTimeout(function () {
+          subClearTimer = 0;
+          if (subState === 'hidden') applySubText({ text: '', translation: '' });
+        }, 300);
+      }
+      return;
+    }
+    if (subSwapTimer) {
+      clearTimeout(subSwapTimer);
+      subSwapTimer = 0;
+    }
+    subState = 'hidden';
+    el.subWrap.classList.remove('show');
+    clearTimeout(subClearTimer);
+    subClearTimer = setTimeout(function () {
+      subClearTimer = 0;
+      if (subState === 'hidden') applySubText({ text: '', translation: '' });
+    }, 300);
+  }
+
+  // 副行：优先显示轮到副行的抢唱句，否则显示主行歌词自带的和声词；
+  // 两种情况都同时显示对应的译文
+  function updateSubLyric(mainIndex, subIndex, position) {
+    var text = '';
+    var translation = '';
+
+    if (subIndex >= 0) {
+      var line = lyrics[subIndex];
+      if (position >= line.time && position < lyricEndAt(subIndex)) {
+        text = line.text || '';
+        translation = line.translation || '';
+      }
+    }
+
+    // 合唱/和声：主行歌词的背景词段，按自身时间窗显示
+    if (!text && mainIndex >= 0) {
+      var mainLine = lyrics[mainIndex];
+      var bg = mainLine.background;
+      if (bg && bg.length) {
+        var start = bg[0].start;
+        var end = bg[bg.length - 1].end;
+        if (position >= start && position < end) {
+          var buf = '';
+          for (var i = 0; i < bg.length; i++) buf += bg[i].text || '';
+          text = buf.replace(/\s+/g, ' ').trim();
+          translation = mainLine.backgroundTranslation || '';
+        }
+      }
+    }
+
+    setSubText(text, translation);
+  }
+
+  var lastFrameAt = 0;
+
+  function frame(time) {
+    var dt = lastFrameAt ? Math.min(Math.max((time - lastFrameAt) / 1000, 0), 0.05) : 0;
+    lastFrameAt = time;
+
+    if (now) {
+      var position = currentPosition();
+
+      if (lyrics.length && lyricsTrackId === now.trackId) {
+        var slots = resolveLyricSlots(findLyricIndex(position), position);
+        if (slots.main !== lastLyricIndex) {
+          lastLyricIndex = slots.main;
+          renderLyrics(slots.main, '');
+        }
+        updateSubLyric(slots.main, slots.sub, position);
+      } else {
+        setSubText('');
+      }
+    }
+
+    updateSpectrumLevels();
+    updateSpectrumColor(dt);
+    applyBassTransforms();
+    applyChroma(time);
+    drawFluid(dt);
+    drawSpectrumView(spectrumBottom);
+    drawSpectrumView(spectrumTop);
+    updateSnow(dt, time);
+
+    requestAnimationFrame(frame);
+  }
+
+  // ---- 初始化 ----
+  resizeSpectrum();
+  resizeSnow();
+  resizeFluid();
+  applyWallpaperType();
+  applyLayout();
+  applySpectrumVisibility();
+  rebuildSpectrumGradient();
+  updateClock();
+  setInterval(updateClock, 1000);
+  window.addEventListener('resize', function () {
+    resizeSpectrum();
+    resizeSnow();
+    resizeFluid();
+  });
+
+  // 壁纸引擎音频监听：必须在顶层同步注册（不能放在 window.onload 等事件里），
+  // 否则壁纸引擎可能错过注册事件、不向页面发送音频数据。
+  if (typeof window.wallpaperRegisterAudioListener === 'function') {
+    window.wallpaperRegisterAudioListener(onWallpaperAudio);
+  }
+
+  poll();
+  setInterval(poll, 400);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

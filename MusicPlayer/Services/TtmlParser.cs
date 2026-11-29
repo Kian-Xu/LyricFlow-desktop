@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using MusicPlayer.Models;
@@ -54,13 +55,15 @@ namespace MusicPlayer.Services
             // 主语言只用于区分"不同语言的译文段落"。原文段落通常占多数，
             // 取段落语言的众数比直接信任 <tt xml:lang> 更稳（有些文件把根语言标成译文语言）。
             string? rootLang = PrimaryLanguage(paragraphs, LangOf(root));
+            var agentTypes = ReadAgentTypes(root);
+            var iTunesTranslations = ReadITunesTranslations(root);
 
             var originals = new List<ParsedLine>();
             var translations = new List<ParsedLine>();
 
             foreach (var p in paragraphs)
             {
-                var line = BuildParagraph(p, frameRate, tickRate, rootLang, out bool isTranslation);
+                var line = BuildParagraph(p, frameRate, tickRate, rootLang, agentTypes, out bool isTranslation);
                 if (line == null) continue;
                 if (isTranslation) translations.Add(line);
                 else originals.Add(line);
@@ -79,6 +82,18 @@ namespace MusicPlayer.Services
                 }
             }
 
+            // Apple Music 常把译文放在 <iTunesMetadata><translations> 里，
+            // 通过 <text for="L1"> 按 itunes:key 对齐；这类译文不在行内 span 中。
+            if (iTunesTranslations.Count > 0)
+            {
+                foreach (var o in originals)
+                {
+                    if (o.Translation == null && !string.IsNullOrEmpty(o.Key) &&
+                        iTunesTranslations.TryGetValue(o.Key, out var text))
+                        o.Translation = text;
+                }
+            }
+
             originals.Sort((a, b) => a.Time.CompareTo(b.Time));
 
             var result = new List<LyricLine>(originals.Count);
@@ -86,7 +101,7 @@ namespace MusicPlayer.Services
             {
                 if (string.IsNullOrWhiteSpace(o.Text)) continue;
                 result.Add(new LyricLine(o.Time, o.Text, o.Segments, o.Translation, o.Agent,
-                    o.Background, o.BackgroundTranslation));
+                    o.Background, o.BackgroundTranslation, o.AgentType));
             }
             return result.Count > 0 ? result : null;
         }
@@ -103,6 +118,8 @@ namespace MusicPlayer.Services
             public string? Translation;
             public string? BackgroundTranslation;
             public string? Agent;
+            public string? AgentType;
+            public string? Key;
 
             public double Begin => Time.TotalSeconds;
             public double End
@@ -120,7 +137,7 @@ namespace MusicPlayer.Services
         }
 
         private static ParsedLine? BuildParagraph(XElement p, double frameRate, double tickRate,
-            string? rootLang, out bool isTranslation)
+            string? rootLang, IReadOnlyDictionary<string, string> agentTypes, out bool isTranslation)
         {
             isTranslation = IsTranslationNode(p, rootLang);
 
@@ -178,7 +195,7 @@ namespace MusicPlayer.Services
                     ? (NextSpanStart(spans, i, frameRate, tickRate, zeroPlaceholder) ?? s + 0.2)
                     : Math.Max(lineEnd, s + 0.2);
 
-                var text = span.Value;
+                var text = LyricSpanText(span, rootLang);
                 if (text.Length == 0) continue;
 
                 // 行内译文 span：不进入逐字时间轴（译文已由 CollectTranslationText 统一收集）。
@@ -204,6 +221,9 @@ namespace MusicPlayer.Services
                 bgTranslation = null;
             }
 
+            // 和声歌词常用括号表示伴唱；渲染时去掉最外层一对括号。
+            if (bgWords.Count > 0) StripBackgroundParentheses(bgWords);
+
             if (words.Count == 0)
             {
                 // 独立译文段落（整段都是 translation span）：保留为译文条目，供原文对齐。
@@ -228,7 +248,9 @@ namespace MusicPlayer.Services
                 Background = bgWords.Count > 0 ? bgWords : null,
                 Translation = translation,
                 BackgroundTranslation = bgTranslation,
-                Agent = AgentOf(p)
+                Agent = AgentOf(p),
+                AgentType = AgentTypeOf(p, agentTypes),
+                Key = KeyOf(p)
             };
         }
 
@@ -263,6 +285,20 @@ namespace MusicPlayer.Services
                 .ToList();
 
             return parts.Count == 0 ? null : string.Concat(parts).Trim();
+        }
+
+        private static string LyricSpanText(XElement span, string? rootLang)
+        {
+            var sb = new StringBuilder();
+            foreach (var node in span.DescendantNodes())
+            {
+                if (node is not XText text) continue;
+                // 和声/主唱 span 内可能嵌套 <span ttm:role="x-translation">，
+                // 这属于译文，不能混进歌词原文，否则会得到 "(Huh...)喔..."。
+                if (text.Ancestors().Any(a => IsTranslationNode(a, rootLang))) continue;
+                sb.Append(text.Value);
+            }
+            return sb.ToString();
         }
 
         private static bool EndsWithWhitespace(string s) =>
@@ -332,6 +368,106 @@ namespace MusicPlayer.Services
         {
             var a = e.Attributes().FirstOrDefault(x => x.Name.LocalName == "agent");
             return string.IsNullOrWhiteSpace(a?.Value) ? null : a.Value.Trim();
+        }
+
+        private static Dictionary<string, string> ReadAgentTypes(XElement root)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var agent in root.Descendants().Where(e => IsTag(e, "agent")))
+            {
+                var id = Attr(agent, "id")?.Trim();
+                var type = Attr(agent, "type")?.Trim();
+                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(type))
+                    result[id] = type;
+            }
+            return result;
+        }
+
+        private static string? AgentTypeOf(XElement p, IReadOnlyDictionary<string, string> agentTypes)
+        {
+            var id = AgentOf(p);
+            return id != null && agentTypes.TryGetValue(id, out var type) ? type : null;
+        }
+
+        private static string? KeyOf(XElement p)
+        {
+            var a = p.Attributes().FirstOrDefault(x => x.Name.LocalName == "key");
+            return string.IsNullOrWhiteSpace(a?.Value) ? null : a.Value.Trim();
+        }
+
+        /// <summary>读取 Apple Music 的 iTunesMetadata/translations：&lt;text for="L1"&gt;译文&lt;/text&gt;。
+        /// 优先中文（zh-Hans / zh-Hant / zh），否则取第一组译文。</summary>
+        private static Dictionary<string, string> ReadITunesTranslations(XElement root)
+        {
+            var groups = root.Descendants().Where(e => IsTag(e, "translation")).ToList();
+            if (groups.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
+
+            var chosen = groups.FirstOrDefault(e => IsChineseLang(LangOf(e))) ?? groups[0];
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var text in chosen.Descendants().Where(e => IsTag(e, "text")))
+            {
+                var key = Attr(text, "for")?.Trim();
+                var value = text.Value.Trim();
+                if (!string.IsNullOrEmpty(key) && value.Length > 0)
+                    result[key] = value;
+            }
+            return result;
+        }
+
+        private static bool IsChineseLang(string? lang) =>
+            !string.IsNullOrEmpty(lang) &&
+            (lang.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
+             lang.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(lang, "zh", StringComparison.OrdinalIgnoreCase) ||
+             lang.StartsWith("zh-CN", StringComparison.OrdinalIgnoreCase) ||
+             lang.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>去掉和声歌词最外层一对括号（支持全角括号），不改变词段时间。</summary>
+        private static void StripBackgroundParentheses(List<LyricWordSegment> segs)
+        {
+            int first = -1, last = -1;
+            for (int i = 0; i < segs.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(segs[i].Text)) continue;
+                if (first < 0) first = i;
+                last = i;
+            }
+            if (first < 0) return;
+
+            var a = segs[first];
+            var b = segs[last];
+            string at = a.Text.TrimStart();
+            string bt = b.Text.TrimEnd();
+            if (!IsOpenParen(at[0]) || !IsCloseParen(bt[^1])) return;
+
+            if (first == last)
+            {
+                string text = a.Text;
+                int open = text.IndexOfAny(new[] { '(', '（' });
+                int close = text.LastIndexOfAny(new[] { ')', '）' });
+                if (open >= 0 && close > open)
+                    text = text.Remove(close, 1).Remove(open, 1);
+                segs[first] = new LyricWordSegment(a.Start, a.End, text, false, true);
+                return;
+            }
+
+            segs[first] = new LyricWordSegment(a.Start, a.End, RemoveFirstParen(a.Text), false, true);
+            segs[last] = new LyricWordSegment(b.Start, b.End, RemoveLastParen(b.Text), false, true);
+        }
+
+        private static bool IsOpenParen(char c) => c == '(' || c == '（';
+        private static bool IsCloseParen(char c) => c == ')' || c == '）';
+
+        private static string RemoveFirstParen(string text)
+        {
+            int i = text.IndexOfAny(new[] { '(', '（' });
+            return i >= 0 ? text.Remove(i, 1) : text;
+        }
+
+        private static string RemoveLastParen(string text)
+        {
+            int i = text.LastIndexOfAny(new[] { ')', '）' });
+            return i >= 0 ? text.Remove(i, 1) : text;
         }
 
         /// <summary>节点自身或祖先带 ttm:role="translation"，或 xml:lang 与文档主语言不同。</summary>

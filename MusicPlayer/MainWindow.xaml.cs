@@ -54,14 +54,6 @@ namespace MusicPlayer
         // 点击预搜索结果时同步搜索框文本，避免触发新一轮预搜索
         private bool _suppressSuggestion;
 
-        /// <summary>歌词全屏模式下"正在播放"卡片的背景画刷（按封面取色渐变）。</summary>
-        private readonly LinearGradientBrush _lyricsFullscreenBrush = new()
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0.35, 1),
-            GradientStops = { new GradientStop(Colors.White, 0), new GradientStop(Colors.White, 1) }
-        };
-
         private const string WindowStateFile = "window_state.txt";
 
         // ---- 系统媒体键（如外接键盘 Fn+F9 = 下一首）----
@@ -87,8 +79,6 @@ namespace MusicPlayer
         public MainWindow()
         {
             InitializeComponent();
-            // 全屏歌词模式的背景画刷（初始与 CardBrush 同为白色，外观无差异）。
-            NowPlayingCard.Background = _lyricsFullscreenBrush;
             LoadSavedWindowSize();
             // Hide the system title bar (CaptionHeight=0 removes the caption strip and
             // the built-in min/max/close buttons) while keeping the native window
@@ -123,7 +113,7 @@ namespace MusicPlayer
             // 外观：主题/强调色/封面染色变化时刷新全局配色
             _vm.AppearanceChanged += ApplyAppearance;
             _vm.CoverColorChanged += OnCoverColorChanged;
-            _vm.BackgroundImageChanged += ApplyBackgroundImage;
+            _vm.BackgroundImageChanged += OnBackgroundImageChanged;
             _vm.LyricFontSizeChanged += ApplyLyricFontSize;
             _vm.LyricFontWeightChanged += ApplyLyricFontWeight;
             // 歌词字号随窗口大小自动调节（不再手动设置）。
@@ -175,6 +165,7 @@ namespace MusicPlayer
                 // 记住上次关闭前的播放列表与当前歌曲（下次启动恢复）
                 _vm.SaveSession();
                 UnregisterMediaKeys();
+                _vm.ShutdownNowPlayingServer();
                 _playback.Dispose();
             };
             // 非全局快捷键（窗口获得焦点时生效；输入框内不拦截）
@@ -197,6 +188,8 @@ namespace MusicPlayer
             };
             // 底部标题跑马灯的视口宽度随窗口伸缩，视口变化时重算是否需要滑动。
             MarqueeCanvas.SizeChanged += (_, _) => UpdateMarquee();
+            // 设置页目录：页面显示后按当前滚动位置刷新选中项
+            PageSettings.IsVisibleChanged += SettingsPage_IsVisibleChanged;
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -211,6 +204,7 @@ namespace MusicPlayer
             UpdateOnlineAvailability();
             SyncTabButtons();
             SyncDelayBoxText();
+            UpdateSettingsTocSelection(SettingsTocAppearance);
             EnsureMinSize();
             LogWindowSize("Loaded");
             // 加载已保存的歌单并重新扫描关联文件夹
@@ -1406,7 +1400,7 @@ namespace MusicPlayer
             => SetLyricsFullscreen(false);
 
         /// <summary>进入/退出歌词全屏：左侧歌曲列表列宽动画收起为 0（歌词组件占据
-        /// 整个歌曲页），同时卡片背景按当前封面取色渐变过渡；退出时全部还原。</summary>
+        /// 整个歌曲页）；卡片沿用与其它组件相同的半透明 CardBrush 表面，退出时全部还原。</summary>
         private void SetLyricsFullscreen(bool fullscreen)
         {
             if (_isLyricsFullscreen == fullscreen) return;
@@ -2005,77 +1999,134 @@ namespace MusicPlayer
             column.Width = current;
         }
 
-        /// <summary>应用"正在播放"卡片/歌词区背景渐变：与主题、封面染色共用同一套取色逻辑，
-        /// 全屏与非全屏表现一致（深色模式下同步变暗）。
-        /// 必须与 ThemeService 的画刷切换同帧生效：原先用 400ms 颜色渐变动画，启动/换歌时
-        /// 界面背景已瞬间变色、歌词框还在渐变，视觉上就是"慢半拍"。</summary>
-        private void ApplyNowPlayingBackground()
+        /// <summary>歌词卡片使用与其它组件相同的 CardBrush 表面（透明度统一由「组件透明度」控制）。
+        /// 透明度/页面底色变化后重算歌词区渐隐覆盖层，保证它始终等于卡片实际显示的颜色。</summary>
+        private void RefreshLyricsFadeOverlay()
         {
-            var (top, bottom) = ThemeService.GetNowPlayingBackground();
-            var stops = _lyricsFullscreenBrush.GradientStops;
-            // 清掉可能残留的旧动画再写基础值，否则新颜色会被动画持有而显示不出来
-            stops[0].BeginAnimation(GradientStop.ColorProperty, null);
-            stops[1].BeginAnimation(GradientStop.ColorProperty, null);
-            stops[0].Color = top;
-            stops[1].Color = bottom;
-            // 覆盖层持有渐变的克隆副本，且 UpdateLyricsFadeOverlayFill 在几何未变或
-            // 覆盖层折叠/隐藏（无歌词歌曲期间 Collapsed）时会提前返回、不同步颜色——
-            // 全屏下从无歌词歌曲切到下一首时残留上一首的染色。这里直接把颜色同步进副本。
-            if (_lyricsFadeBrush != null)
-            {
-                var fadeStops = _lyricsFadeBrush.GradientStops;
-                if (fadeStops.Count >= 2)
-                {
-                    fadeStops[0].BeginAnimation(GradientStop.ColorProperty, null);
-                    fadeStops[1].BeginAnimation(GradientStop.ColorProperty, null);
-                    fadeStops[0].Color = top;
-                    fadeStops[1].Color = bottom;
-                }
-            }
-            // 覆盖层配色取自这条渐变的副本，换色后必须重建
             _lyricsFadeGeom = default;
             UpdateLyricsFadeOverlayFill();
         }
 
         // ---- 歌词区顶/底渐隐覆盖层（LyricsFadeOverlay）的配色 ----
-        // 覆盖层与歌词框同矩形。此前直接把卡片背景画刷绑给覆盖层，WPF 会以覆盖层自身
-        // 包围盒重新映射这条相对渐变：全屏时歌词区只占卡片的一部分，颜色范围被重新拉伸，
-        // 与真实背景错位形成色差带。这里把同一条渐变按 Absolute 坐标平移到覆盖层坐标系，
-        // 任意模式下颜色都与卡片背景逐像素一致，因此全屏也无需隐藏覆盖层（否则上下渐隐边变硬）。
+        // 覆盖层与歌词框同矩形，用不透明的“卡片最终颜色”盖住上下边缘的歌词。
+        // 卡片本身是半透明的：最终颜色 = CardBrush over 卡片下方页面底色。
+        // 页面底色按窗口坐标取（纯色页面 / 封面渐变 / 图片背景），避免上下渐隐边出现色差带。
         private LinearGradientBrush? _lyricsFadeBrush;
         private (double X, double Y, double W, double H) _lyricsFadeGeom;
 
         private void UpdateLyricsFadeOverlayFill()
         {
-            if (LyricsFadeOverlay == null || NowPlayingCard == null) return;
+            if (LyricsFadeOverlay == null) return;
             // 折叠/尚未布局时没有有效矩形，保持上一次的画刷即可
             if (LyricsFadeOverlay.ActualWidth <= 0 || LyricsFadeOverlay.ActualHeight <= 0) return;
 
-            double cw = NowPlayingCard.ActualWidth, ch = NowPlayingCard.ActualHeight;
-            if (cw <= 0 || ch <= 0) return;
-
-            Point origin;
-            try { origin = LyricsFadeOverlay.TransformToAncestor(NowPlayingCard).Transform(new Point(0, 0)); }
+            // 背景层与页面共用 BackdropRoot 坐标系，用它换算覆盖层在窗口中的真实位置
+            Point overlayOrigin;
+            try { overlayOrigin = LyricsFadeOverlay.TransformToAncestor(BackdropRoot).Transform(new Point(0, 0)); }
             catch (InvalidOperationException) { return; } // 尚未接入视觉树
 
-            var key = (Math.Round(origin.X, 2), Math.Round(origin.Y, 2),
-                       Math.Round(cw, 2), Math.Round(ch, 2));
+            var key = (Math.Round(overlayOrigin.X, 2), Math.Round(overlayOrigin.Y, 2),
+                       Math.Round(LyricsFadeOverlay.ActualWidth, 2),
+                       Math.Round(LyricsFadeOverlay.ActualHeight, 2));
             if (_lyricsFadeBrush != null && _lyricsFadeGeom == key) return;
             _lyricsFadeGeom = key;
 
+            var card = TryFindResource("CardBrush") is SolidColorBrush cb ? cb.Color : Colors.White;
+            double cx = overlayOrigin.X + LyricsFadeOverlay.ActualWidth / 2;
+            var pageTop = GetPageBackdropColor(new Point(cx, overlayOrigin.Y));
+            var pageBottom = GetPageBackdropColor(
+                new Point(cx, overlayOrigin.Y + LyricsFadeOverlay.ActualHeight));
+
             var brush = _lyricsFadeBrush ??= new LinearGradientBrush
             {
-                MappingMode = BrushMappingMode.Absolute
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1)
             };
             brush.GradientStops.Clear();
-            foreach (var stop in _lyricsFullscreenBrush.GradientStops)
-                brush.GradientStops.Add(new GradientStop(stop.Color, stop.Offset));
-            // 卡片坐标系里的绝对起止点，减去覆盖层在卡片中的偏移，即为覆盖层局部坐标
-            brush.StartPoint = new Point(_lyricsFullscreenBrush.StartPoint.X * cw - origin.X,
-                                         _lyricsFullscreenBrush.StartPoint.Y * ch - origin.Y);
-            brush.EndPoint = new Point(_lyricsFullscreenBrush.EndPoint.X * cw - origin.X,
-                                       _lyricsFullscreenBrush.EndPoint.Y * ch - origin.Y);
+            brush.GradientStops.Add(new GradientStop(CompositeOver(card, pageTop), 0));
+            brush.GradientStops.Add(new GradientStop(CompositeOver(card, pageBottom), 1));
             LyricsFadeOverlay.Fill = brush;
+        }
+
+        /// <summary>卡片是半透明的：计算窗口坐标处、卡片下方实际可见的页面底色
+        /// （纯色页面 / 封面双色渐变 / 图片背景），供渐隐覆盖层把半透明卡片背景
+        /// 合成成不透明同色值，避免上下渐隐边出现色差带。</summary>
+        private Color GetPageBackdropColor(Point backdropPoint)
+        {
+            var page = TryFindResource("PageBrush") is SolidColorBrush pb ? pb.Color : Colors.White;
+            double w = BackdropRoot.ActualWidth, h = BackdropRoot.ActualHeight;
+            if (w <= 1 || h <= 1) return page;
+
+            // 封面颜色背景：直接取 CoverGradientLayer 上真实生效的 A→B 对角渐变
+            if (_vm.CoverTintActive && CoverGradientLayer.Visibility == Visibility.Visible &&
+                CoverGradientLayer.Background is LinearGradientBrush coverBrush &&
+                coverBrush.GradientStops.Count >= 2)
+            {
+                var gs = coverBrush.StartPoint;
+                var ge = coverBrush.EndPoint;
+                double dx = (ge.X - gs.X) * w, dy = (ge.Y - gs.Y) * h;
+                double denom = dx * dx + dy * dy;
+                double t = denom > 0
+                    ? ((backdropPoint.X - gs.X * w) * dx + (backdropPoint.Y - gs.Y * h) * dy) / denom
+                    : 0;
+                t = Math.Clamp(t, 0, 1);
+                var first = coverBrush.GradientStops[0].Color;
+                var last = coverBrush.GradientStops[coverBrush.GradientStops.Count - 1].Color;
+                return Blend(first, last, t);
+            }
+
+            // 图片背景：按 ImageBrush(UniformToFill) 的映射取局部平均色，
+            // 再按图层透明度压在页面纯色上
+            if (_vm.ImageBackdropActive && BgImageLayer.Visibility == Visibility.Visible &&
+                _bgImage != null && BgImageLayer.Opacity > 0)
+            {
+                var sample = SampleBackgroundImageColor(backdropPoint);
+                return Blend(page, sample, Math.Clamp(BgImageLayer.Opacity, 0, 1));
+            }
+
+            return page;
+        }
+
+        /// <summary>图片背景模式下，取窗口坐标处图片（UniformToFill 居中铺满）的局部平均色。</summary>
+        private Color SampleBackgroundImageColor(Point backdropPoint)
+        {
+            var image = _bgImage;
+            double w = BackdropRoot.ActualWidth, h = BackdropRoot.ActualHeight;
+            if (image == null || w <= 1 || h <= 1 || image.PixelWidth <= 0 || image.PixelHeight <= 0)
+                return TryFindResource("PageBrush") is SolidColorBrush pb ? pb.Color : Colors.White;
+
+            double scale = Math.Max(w / image.PixelWidth, h / image.PixelHeight);
+            double offsetX = (w - image.PixelWidth * scale) / 2;
+            double offsetY = (h - image.PixelHeight * scale) / 2;
+            int cx = (int)Math.Clamp((backdropPoint.X - offsetX) / scale, 0, image.PixelWidth - 1);
+            int cy = (int)Math.Clamp((backdropPoint.Y - offsetY) / scale, 0, image.PixelHeight - 1);
+
+            const int Radius = 8; // 16×16 源像素，避免单像素噪点/极端值
+            int x = Math.Max(0, cx - Radius);
+            int y = Math.Max(0, cy - Radius);
+            int rw = Math.Min(Radius * 2, image.PixelWidth - x);
+            int rh = Math.Min(Radius * 2, image.PixelHeight - y);
+            return ColorSampler.AverageColor(image, new Int32Rect(x, y, rw, rh));
+        }
+
+        /// <summary>按比例把 b 混入 a（t=0 返回 a，t=1 返回 b）。</summary>
+        private static Color Blend(Color a, Color b, double t)
+        {
+            t = Math.Clamp(t, 0, 1);
+            return Color.FromRgb(
+                (byte)Math.Round(a.R + (b.R - a.R) * t),
+                (byte)Math.Round(a.G + (b.G - a.G) * t),
+                (byte)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        /// <summary>把带 alpha 的卡片表面色压到其下方实际可见的页面底色上，得到渐隐覆盖层需要的不透明同色值。</summary>
+        private static Color CompositeOver(Color over, Color below)
+        {
+            double a = over.A / 255.0;
+            return Color.FromArgb(255,
+                (byte)Math.Round(over.R * a + below.R * (1 - a)),
+                (byte)Math.Round(over.G * a + below.G * (1 - a)),
+                (byte)Math.Round(over.B * a + below.B * (1 - a)));
         }
 
         /// <summary>过渡期间是否暂挂了歌词区渐隐覆盖层（原为摘除 OpacityMask，现改为隐藏覆盖层）。</summary>
@@ -2916,10 +2967,12 @@ namespace MusicPlayer
         private void ApplyAppearance()
         {
             // 强调色用"实际生效色"：开启封面染色时取自封面次要色，否则为用户自定义色
+            ThemeService.SetComponentOpacity(_vm.EffectiveComponentOpacity);
             ThemeService.Apply(_vm.ThemeDark, _vm.EffectiveAccentHex);
             // 图片背景启用时染色不生效（CoverTintActive=false），界面回到纯主题色
             ThemeService.ApplyCoverTint(_coverColor, _vm.CoverTintActive);
-            ApplyNowPlayingBackground();
+            UpdateCoverGradient();
+            RefreshLyricsFadeOverlay();
             ApplyAccentToLocalBrushes();
             // 导航栏选中态是代码赋的本地值，ThemeService 会替换画刷实例，
             // 必须重新赋值，否则要等切换页面才更新
@@ -3042,10 +3095,46 @@ namespace MusicPlayer
 
         // ---- 自定义图片背景 ----
 
+        /// <summary>
+        /// "封面颜色"背景：颜色 A 取当前生效的页面封面色（保持原有取色），
+        /// 颜色 B 按设计稿规律由 A 推导并区分主题：
+        /// 浅色主题同色相、S=100%、L=80%；深色主题同色相、S=80%、L=25%。
+        /// 两者组成从左上到右下的双色渐变。PageBrush 已由 ThemeService
+        /// 按深浅主题混合过，因此这里不再额外区分主题。
+        /// </summary>
+        private void UpdateCoverGradient()
+        {
+            if (CoverGradientLayer == null) return;
+
+            if (!_vm.CoverTintActive || _coverColor == null ||
+                TryFindResource("PageBrush") is not SolidColorBrush pageBrush)
+            {
+                CoverGradientLayer.Visibility = Visibility.Collapsed;
+                CoverGradientLayer.Background = null;
+                return;
+            }
+
+            var start = pageBrush.Color;
+            var end = ColorSampler.MakeCoverGradientEnd(start, _vm.ThemeDark);
+            var brush = new LinearGradientBrush(start, end, new Point(0, 0), new Point(1, 1));
+            brush.Freeze();
+
+            CoverGradientLayer.Background = brush;
+            CoverGradientLayer.Visibility = Visibility.Visible;
+        }
+
         private BitmapSource? _bgImage;
         private string? _bgImageLoadedPath;
         private string? _bgAccentKey; // 已采样强调色对应的图片路径（切回样式时触发重采样）
         private DispatcherTimer? _lyricAutoSizeTimer; // 歌词字号自适应防抖（合并连续 SizeChanged）
+
+        /// <summary>图片路径/图片透明度变化：刷新图片层后，歌词卡片下方透出的页面底色也会变，
+        /// 需要让渐隐覆盖层重新取色（卡片本身是半透明的）。</summary>
+        private void OnBackgroundImageChanged()
+        {
+            ApplyBackgroundImage();
+            RefreshLyricsFadeOverlay();
+        }
 
         /// <summary>按当前设置刷新图片背景层：仅"图片背景"样式生效；路径与整体透明度。
         /// ImageBrush 按图片纵横比 UniformToFill 铺满整窗；换图后从图片自动采样强调色。</summary>
@@ -3058,7 +3147,6 @@ namespace MusicPlayer
             {
                 BgImageLayer.Visibility = Visibility.Collapsed;
                 BgImageLayer.Background = null;
-                ThemeService.ApplyImageBackdrop(false);
                 _bgAccentKey = null; // 切走样式/移除图片会清掉采样色，切回时需重新采样
                 _vm.SetBackgroundAccent(null, false);
                 SyncBackgroundControls();
@@ -3087,7 +3175,6 @@ namespace MusicPlayer
                     _bgImageLoadedPath = null;
                     BgImageLayer.Visibility = Visibility.Collapsed;
                     BgImageLayer.Background = null;
-                    ThemeService.ApplyImageBackdrop(false);
                     _bgAccentKey = null;
                     _vm.SetBackgroundAccent(null, false);
                     SyncBackgroundControls();
@@ -3111,7 +3198,6 @@ namespace MusicPlayer
             {
                 BgImageLayer.Visibility = Visibility.Collapsed;
                 BgImageLayer.Background = null;
-                ThemeService.ApplyImageBackdrop(false);
                 SyncBackgroundControls();
                 return;
             }
@@ -3123,7 +3209,6 @@ namespace MusicPlayer
             {
                 BgImageLayer.Opacity = _vm.BackgroundOpacity;
                 BgImageLayer.Visibility = Visibility.Visible;
-                ThemeService.ApplyImageBackdrop(true);
                 SyncBackgroundControls();
                 return;
             }
@@ -3139,7 +3224,6 @@ namespace MusicPlayer
             BgImageLayer.Opacity = _vm.BackgroundOpacity;
             BgImageLayer.Background = ib;
             BgImageLayer.Visibility = Visibility.Visible;
-            ThemeService.ApplyImageBackdrop(true);
             SyncBackgroundControls();
         }
 
@@ -3182,8 +3266,9 @@ namespace MusicPlayer
         private void SyncAppearanceControls()
         {
             if (ThemeLightBtn == null) return;
-            ThemeLightBtn.IsChecked = !_vm.ThemeDark;
-            ThemeDarkBtn.IsChecked = _vm.ThemeDark;
+            ThemeLightBtn.IsChecked = _vm.ThemeMode == AppThemeMode.Light;
+            ThemeDarkBtn.IsChecked = _vm.ThemeMode == AppThemeMode.Dark;
+            ThemeSystemBtn.IsChecked = _vm.ThemeMode == AppThemeMode.System;
             LyricWeightThinBtn.IsChecked = _vm.LyricFontWeight == 0;
             LyricWeightMediumBtn.IsChecked = _vm.LyricFontWeight == 1;
             LyricWeightHeavyBtn.IsChecked = _vm.LyricFontWeight == 2;
@@ -3200,8 +3285,157 @@ namespace MusicPlayer
             return s.ToUpperInvariant();
         }
 
-        private void ThemeLight_Click(object sender, RoutedEventArgs e) => _vm.ThemeDark = false;
-        private void ThemeDark_Click(object sender, RoutedEventArgs e) => _vm.ThemeDark = true;
+        // ---- 设置页左侧目录 ----
+
+        private Button? _settingsTocActive;
+        // 点击目录触发的程序化滚动会引发 ScrollChanged；抑制一次，避免高亮被
+        // “当前视口顶部所在分区”覆盖（例如内容末尾的分区无法滚到顶部）。
+        private bool _suppressSettingsTocScrollSpy;
+
+        /// <summary>设置页目录点击：滚动到对应分区；"外观"回到页面顶部。</summary>
+        private void SettingsToc_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn || SettingsScroll == null) return;
+
+            FrameworkElement? target = (btn.Tag as string) switch
+            {
+                "library" => SettingsSectionLibrary,
+                "sources" => SettingsSectionSources,
+                "extensions" => SettingsSectionExtensions,
+                "smtc" => SettingsSectionSmtc,
+                "share" => SettingsSectionShare,
+                "about" => SettingsSectionAbout,
+                _ => null // appearance：没有独立分区标题，直接回顶部
+            };
+
+            SuppressSettingsTocScrollSpy();
+
+            if (target == null)
+            {
+                SettingsScroll.ScrollToTop();
+                UpdateSettingsTocSelection(SettingsTocAppearance);
+                return;
+            }
+
+            try
+            {
+                SettingsScroll.UpdateLayout();
+                Point pos = target.TransformToAncestor(SettingsScroll).Transform(new Point(0, 0));
+                double offset = SettingsScroll.VerticalOffset + pos.Y - 12;
+                SettingsScroll.ScrollToVerticalOffset(
+                    Math.Clamp(offset, 0, Math.Max(0, SettingsScroll.ScrollableHeight)));
+            }
+            catch
+            {
+                target.BringIntoView();
+            }
+            UpdateSettingsTocSelection(btn);
+        }
+
+        /// <summary>阻止随后的 ScrollChanged 覆盖本次点击的选中项（下一次滚动时恢复）。</summary>
+        private void SuppressSettingsTocScrollSpy()
+        {
+            _suppressSettingsTocScrollSpy = true;
+            Dispatcher.BeginInvoke(new Action(() => _suppressSettingsTocScrollSpy = false),
+                System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        private void SettingsScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (_suppressSettingsTocScrollSpy) return;
+            if (e.VerticalChange == 0 && e.ExtentHeightChange == 0) return;
+            UpdateSettingsTocFromScroll();
+        }
+
+        private void SettingsPage_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (!PageSettings.IsVisible) return;
+            // 页面刚显示时布局尚未完成，延后到 Loaded 优先级再计算高亮。
+            Dispatcher.BeginInvoke(new Action(UpdateSettingsTocFromScroll),
+                System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        /// <summary>按当前滚动位置高亮目录中对应的分区。</summary>
+        private void UpdateSettingsTocFromScroll()
+        {
+            if (SettingsScroll == null || !PageSettings.IsVisible) return;
+
+            var sections = new (Button Btn, FrameworkElement? Anchor)[]
+            {
+                (SettingsTocAppearance, SettingsPageTitle),
+                (SettingsTocLibrary, SettingsSectionLibrary),
+                (SettingsTocSources, SettingsSectionSources),
+                (SettingsTocExtensions, SettingsSectionExtensions),
+                (SettingsTocSmtc, SettingsSectionSmtc),
+                (SettingsTocShare, SettingsSectionShare),
+                (SettingsTocAbout, SettingsSectionAbout)
+            };
+
+            Button active = SettingsTocAppearance;
+            // 滚到底部时最后几个分区无法滚到视口顶部，直接高亮最后一项。
+            if (SettingsScroll.ScrollableHeight > 0 &&
+                SettingsScroll.VerticalOffset >= SettingsScroll.ScrollableHeight - 0.5)
+            {
+                UpdateSettingsTocSelection(SettingsTocAbout);
+                return;
+            }
+
+            double threshold = SettingsScroll.VerticalOffset + 48;
+            foreach (var (sectionBtn, anchor) in sections)
+            {
+                if (anchor == null) continue;
+                try
+                {
+                    double y = anchor.TransformToAncestor(SettingsScroll).Transform(new Point(0, 0)).Y
+                               + SettingsScroll.VerticalOffset;
+                    if (y <= threshold) active = sectionBtn;
+                }
+                catch { /* 尚未参与布局时忽略 */ }
+            }
+            UpdateSettingsTocSelection(active);
+        }
+
+        /// <summary>目录选中态：强调色文字 + 浅强调色底。
+        /// 用动态资源引用而不是缓存画刷实例：封面染色/图片背景采样色/深浅主题切换时，
+        /// ThemeService 会替换或改色这些资源，动态引用才能立即跟随。</summary>
+        private void UpdateSettingsTocSelection(Button active)
+        {
+            if (ReferenceEquals(_settingsTocActive, active)) return;
+            _settingsTocActive = active;
+
+            foreach (var b in new[] { SettingsTocAppearance, SettingsTocLibrary, SettingsTocSources,
+                                      SettingsTocExtensions, SettingsTocSmtc, SettingsTocShare, SettingsTocAbout })
+            {
+                if (ReferenceEquals(b, active))
+                {
+                    b.SetResourceReference(Control.ForegroundProperty, "AccentBrush");
+                    b.SetResourceReference(Control.BackgroundProperty, "AccentSoftBrush");
+                }
+                else
+                {
+                    b.SetResourceReference(Control.ForegroundProperty, "TextSecondary");
+                    b.Background = Brushes.Transparent;
+                }
+            }
+        }
+
+        private void ThemeLight_Click(object sender, RoutedEventArgs e)
+        {
+            _vm.ThemeMode = AppThemeMode.Light;
+            SyncAppearanceControls();
+        }
+
+        private void ThemeDark_Click(object sender, RoutedEventArgs e)
+        {
+            _vm.ThemeMode = AppThemeMode.Dark;
+            SyncAppearanceControls();
+        }
+
+        private void ThemeSystem_Click(object sender, RoutedEventArgs e)
+        {
+            _vm.ThemeMode = AppThemeMode.System;
+            SyncAppearanceControls();
+        }
 
         private void LyricWeightThin_Click(object sender, RoutedEventArgs e) => _vm.LyricFontWeight = 0;
         private void LyricWeightMedium_Click(object sender, RoutedEventArgs e) => _vm.LyricFontWeight = 1;

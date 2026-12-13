@@ -1,7 +1,7 @@
 # Clean old build -> self-contained publish -> smoke test -> cleanup runtime files.
 # Pure ASCII on purpose (stable under PowerShell 5.1 / non-UTF8 code pages).
 # The product name is read from MusicPlayer.csproj; it is never hardcoded here.
-# Usage: publish-green.ps1 [-Version 0.6.1]   (version is injected as -p:Version)
+# Usage: publish-green.ps1 [-Version 0.9]   (version is injected as -p:Version)
 param(
     [string]$Version = ''
 )

@@ -27,8 +27,7 @@ namespace MusicPlayer.Services
         private static readonly ConcurrentDictionary<string, Lazy<Task<(string? Ttml, bool Online)>>> Cache = new();
 
         // 磁盘缓存目录：与歌单/媒体库的其他缓存放在一起。
-        private static readonly string CacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LyricFlow", "amll");
+        private static readonly string CacheDir = AppPaths.DirPath("amll");
         private static readonly TimeSpan TtmlTtl = TimeSpan.FromDays(30);
         private static readonly TimeSpan MissTtl = TimeSpan.FromDays(4);
 
@@ -104,6 +103,71 @@ namespace MusicPlayer.Services
             Cache.TryRemove(key, out _);
             try { var p = TtmlPath(key); if (File.Exists(p)) File.Delete(p); } catch { }
             try { var p = MissPath(key); if (File.Exists(p)) File.Delete(p); } catch { }
+        }
+
+        /// <summary>手动"重新搜索歌词"：按歌名返回原始候选列表（TTML）。</summary>
+        public sealed record AmllSearchResult(string FileName, string Title, string Artist, string Album);
+
+        public static async Task<IReadOnlyList<AmllSearchResult>> SearchAsync(
+            string musicName, CancellationToken ct = default)
+        {
+            var results = new List<AmllSearchResult>();
+            musicName = musicName?.Trim() ?? "";
+            if (musicName.Length == 0) return results;
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(12));
+            try
+            {
+                var url = $"{BaseUrl}/v1/lyrics/search?musicName={Uri.EscapeDataString(musicName)}&pageSize=20";
+                var json = await GetJsonAsync(url, cts.Token).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("data", out var data) ||
+                    data.ValueKind != JsonValueKind.Object)
+                    return results;
+                if (!data.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                    return results;
+
+                foreach (var item in items.EnumerateArray())
+                {
+                    var file = ReadFirstString(item, "filename");
+                    if (string.IsNullOrWhiteSpace(file)) continue;
+                    results.Add(new AmllSearchResult(
+                        file!,
+                        JoinStrings(item, "musicNames"),
+                        JoinStrings(item, "artistNames"),
+                        JoinStrings(item, "albumNames")));
+                }
+            }
+            catch { /* 搜索失败返回空列表 */ }
+            return results;
+        }
+
+        /// <summary>按 AMLL 返回的 filename 取 TTML 文本。</summary>
+        public static async Task<string?> GetTtmlByFileAsync(string filename, CancellationToken ct = default)
+        {
+            filename = filename?.Trim() ?? "";
+            if (filename.Length == 0) return null;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(12));
+            try { return await GetLyricsAsync(filename, cts.Token).ConfigureAwait(false); }
+            catch { return null; }
+        }
+
+        private static string JoinStrings(JsonElement item, string property)
+        {
+            if (!item.TryGetProperty(property, out var el)) return "";
+            if (el.ValueKind == JsonValueKind.String) return el.GetString() ?? "";
+            if (el.ValueKind != JsonValueKind.Array) return "";
+            var parts = new List<string>();
+            foreach (var x in el.EnumerateArray())
+            {
+                if (x.ValueKind != JsonValueKind.String) continue;
+                var s = x.GetString();
+                if (!string.IsNullOrWhiteSpace(s)) parts.Add(s.Trim());
+                if (parts.Count >= 3) break;
+            }
+            return string.Join(" / ", parts);
         }
 
         private static async Task<(string? Ttml, bool Online)> FetchAsync(string title, string? artist, string? album)

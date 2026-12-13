@@ -10,9 +10,7 @@ namespace MusicPlayer.Services
     /// </summary>
     internal static class CoverCache
     {
-        private static readonly string Dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MusicPlayer", "covers");
+        private static readonly string Dir = AppPaths.DirPath("covers");
 
         static CoverCache() { try { Directory.CreateDirectory(Dir); } catch { /* ignore */ } }
 

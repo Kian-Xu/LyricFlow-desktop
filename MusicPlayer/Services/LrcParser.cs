@@ -406,30 +406,12 @@ namespace MusicPlayer.Services
 
         /// <summary>
         /// 读取并解析本地 LRC/TTML 文件（UTF-8 优先，失败回退系统编码）。
-        /// 本地歌词解析缓存：按"路径 + 修改时间"复用已解析结果，
-        /// 避免每次播放同一首歌都重新解析 TTML / LRCX。上限 32 首，简易 LRU。
+        /// 不做解析缓存：歌词的内存驻留完全由 Track 歌词 LRU 决定（见 MainViewModel），
+        /// 避免"LRU 已释放但解析缓存仍持有整份歌词"的双重缓存。
         /// </summary>
-        private static readonly Dictionary<string, (long Ticks, IReadOnlyList<LyricLine> Lines)> FileCache =
-            new(StringComparer.OrdinalIgnoreCase);
-        private const int FileCacheLimit = 32;
-
         public static IReadOnlyList<LyricLine> ParseFile(string path)
         {
             if (!File.Exists(path)) return Array.Empty<LyricLine>();
-            long ticks;
-            try { ticks = File.GetLastWriteTimeUtc(path).Ticks; }
-            catch { ticks = 0; }
-
-            lock (FileCache)
-            {
-                if (FileCache.TryGetValue(path, out var hit) && hit.Ticks == ticks)
-                {
-                    FileCache.Remove(path);          // 重新插入，维持最近使用顺序
-                    FileCache[path] = hit;
-                    return hit.Lines;
-                }
-                FileCache.Remove(path);
-            }
 
             string content;
             try { content = File.ReadAllText(path, Encoding.UTF8); }
@@ -438,18 +420,7 @@ namespace MusicPlayer.Services
                 try { content = File.ReadAllText(path, Encoding.Default); }
                 catch { return Array.Empty<LyricLine>(); }
             }
-            var parsed = Parse(content);
-
-            lock (FileCache)
-            {
-                if (FileCache.Count >= FileCacheLimit)
-                {
-                    var oldest = FileCache.Keys.FirstOrDefault();
-                    if (oldest != null) FileCache.Remove(oldest);
-                }
-                FileCache[path] = (ticks, parsed);
-            }
-            return parsed;
+            return Parse(content);
         }
     }
 }

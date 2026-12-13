@@ -57,6 +57,10 @@ namespace MusicPlayer
 
             InstallGlobalExceptionHandlers();
 
+            // 统一数据目录：把旧版 %LOCALAPPDATA%\MusicPlayer 下的配置/缓存迁移到 LyricFlow。
+            // 必须在创建 ViewModel / 读取任何持久化文件之前执行。
+            AppPaths.MigrateLegacyData();
+
             try { SetCurrentProcessExplicitAppUserModelID(AppUserModelId); }
             catch { /* non-fatal */ }
             RegisterAppIdentity();
@@ -243,21 +247,6 @@ namespace MusicPlayer
         {
             bool b = value is bool bl && bl;
             return !b;
-        }
-    }
-
-    /// <summary>bool -> Visibility 取反：true -> Collapsed, false -> Visible</summary>
-    public sealed class InverseBoolToVisibilityConverter : IValueConverter
-    {
-        public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-        {
-            bool b = value is bool bl && bl;
-            return b ? Visibility.Collapsed : Visibility.Visible;
-        }
-
-        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-        {
-            return value is Visibility v && v != Visibility.Visible;
         }
     }
 

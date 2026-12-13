@@ -35,8 +35,7 @@ namespace MusicPlayer.Services
         // 同一个曲目只发起一次查询；网络失败不写负缓存。
         private static readonly ConcurrentDictionary<string, Lazy<Task<(string? Lrc, bool Online)>>> Cache = new();
 
-        private static readonly string CacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LyricFlow", "lrclib");
+        private static readonly string CacheDir = AppPaths.DirPath("lrclib");
         private static readonly TimeSpan LrcTtl = TimeSpan.FromDays(30);
         private static readonly TimeSpan MissTtl = TimeSpan.FromDays(4);
         private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(6);
@@ -295,6 +294,42 @@ namespace MusicPlayer.Services
         private static string BuildKey(string title, string? artist, string? album, int duration) =>
             (Normalize(title) ?? "") + "\u0001" + (Normalize(artist) ?? "") + "\u0001"
             + (Normalize(album) ?? "") + "\u0001" + duration.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>手动"重新搜索歌词"：按歌名返回原始候选列表（只保留带 syncedLyrics 的 LRC）。</summary>
+        public sealed record LrclibSearchResult(string Title, string Artist, string Album, string SyncedLyrics);
+
+        public static async Task<IReadOnlyList<LrclibSearchResult>> SearchAsync(
+            string query, CancellationToken ct = default)
+        {
+            var results = new List<LrclibSearchResult>();
+            query = query?.Trim() ?? "";
+            if (query.Length == 0) return results;
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(12));
+            try
+            {
+                var url = $"{BaseUrl}/api/search?track_name={Uri.EscapeDataString(query)}";
+                var response = await GetJsonAsync(url, cts.Token).ConfigureAwait(false);
+                if (!response.Reached || response.Json == null) return results;
+                using var doc = response.Json;
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) return results;
+
+                foreach (var item in doc.RootElement.EnumerateArray())
+                {
+                    var record = ParseRecord(item);
+                    if (record == null || string.IsNullOrWhiteSpace(record.SyncedLyrics)) continue;
+                    results.Add(new LrclibSearchResult(
+                        record.TrackName ?? "",
+                        record.ArtistName ?? "",
+                        record.AlbumName ?? "",
+                        record.SyncedLyrics!));
+                    if (results.Count >= 20) break;
+                }
+            }
+            catch { /* 搜索失败返回空列表 */ }
+            return results;
+        }
 
         private static LrclibRecord? ParseRecord(JsonElement item)
         {

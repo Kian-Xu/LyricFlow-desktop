@@ -38,18 +38,24 @@ namespace MusicPlayer.Services
             hoverStrong: Hex("#33363E"), altRow: Hex("#1B1C21"), toggleOff: Hex("#3A3D45"),
             scrollThumb: Hex("#4A4D57"), scrollThumbHover: Hex("#6B6F7A"));
 
+        // 无背景样式（纯色主题）下让页面底色与白/黑半透明卡片拉开差距，组件轮廓更清晰。
+        private static readonly Color PlainLightPage = Hex("#E8ECF3");
+        private static readonly Color PlainDarkPage = Hex("#1F222A");
+
         public const string DefaultAccentHex = "#6366F1";
 
         private static bool _dark;
+        private static bool _plainBackground = true;
         private static Color _accent = Hex(DefaultAccentHex);
         private static Color? _cover;
         private static bool _coverEnabled;
         private static double _componentOpacity = 0.8;
 
-        /// <summary>应用主题与强调色。</summary>
-        public static void Apply(bool dark, string? accentHex)
+        /// <summary>应用主题与强调色。plainBackground=true 表示无背景样式（纯色主题）。</summary>
+        public static void Apply(bool dark, string? accentHex, bool plainBackground = true)
         {
             _dark = dark;
+            _plainBackground = plainBackground;
             var a = TryParse(accentHex);
             if (a.HasValue) _accent = a.Value;
             Refresh();
@@ -77,7 +83,7 @@ namespace MusicPlayer.Services
         private static void Refresh()
         {
             var pal = _dark ? Dark : Light;
-            var page = pal.Page;
+            var page = _plainBackground ? (_dark ? PlainDarkPage : PlainLightPage) : pal.Page;
             var card = pal.Card;
             var subtle = pal.Subtle;
             var altRow = pal.AltRow;
@@ -141,12 +147,12 @@ namespace MusicPlayer.Services
 
             // 强调色：悬停色更深，柔和色与卡片底色混合
             SetBrush("AccentBrush", _accent);
-            SetBrush("AccentHoverBrush", Scale(_accent, 0.86));
-            SetBrush("AccentSoftBrush", Blend(_accent, card, 0.14));
+            SetBrush("AccentHoverBrush", ColorMath.Scale(_accent, 0.86));
+            SetBrush("AccentSoftBrush", ColorMath.Mix(_accent, card, 0.14));
         }
 
         /// <summary>替换颜色的 alpha 分量（RGB 不变）。</summary>
-        private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
+        private static Color WithAlpha(Color c, byte a) => ColorMath.WithAlpha(c, a);
 
         /// <summary>就地修改共享画刷；异常情况下（已冻结）退化为替换资源。</summary>
         private static void SetBrush(string key, Color c)
@@ -176,17 +182,9 @@ namespace MusicPlayer.Services
         }
 
         /// <summary>按比例调暗（scale&lt;1 变暗）。</summary>
-        private static Color Scale(Color c, double k) =>
-            Color.FromRgb((byte)(c.R * k), (byte)(c.G * k), (byte)(c.B * k));
+        private static Color Scale(Color c, double k) => ColorMath.Scale(c, k);
 
         /// <summary>把 c 以比例 t 混入 base（t 越大越接近 c）。</summary>
-        private static Color Blend(Color c, Color baseColor, double t)
-        {
-            double inv = 1 - t;
-            return Color.FromRgb(
-                (byte)(c.R * t + baseColor.R * inv),
-                (byte)(c.G * t + baseColor.G * inv),
-                (byte)(c.B * t + baseColor.B * inv));
-        }
+        private static Color Blend(Color c, Color baseColor, double t) => ColorMath.Mix(c, baseColor, t);
     }
 }

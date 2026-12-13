@@ -12,7 +12,7 @@
     <ApplicationIcon>AppIcon.ico</ApplicationIcon>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <!-- 软件版本号：这是默认值，发布时可用 -p:Version=x.y.z 覆盖 -->
-    <Version>0.6</Version>
+    <Version>0.9</Version>
     <!-- 版本号不追加 git 提交号后缀，保证界面显示的是纯版本号 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- Unpackaged Win32 app: WinRT APIs (Windows.Media.*) are available via CsWinRT through the Windows TFM. -->

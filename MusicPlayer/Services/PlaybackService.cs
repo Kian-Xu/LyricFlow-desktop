@@ -435,8 +435,7 @@ namespace MusicPlayer.Services
                                 throw new InvalidOperationException("网络流缺少播放 URL");
                             // 模块 G2：脚本返回的 headers（Referer/UA/Cookie）透传到播放器 HTTP 层；
                             // 失败或无 headers 时回落 CreateFromUri
-                            var withHeaders = await HttpMediaSourceFactory.TryCreateAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
-                            _currentSource = withHeaders ?? MediaSource.CreateFromUri(new Uri(resolvedUrl));
+                            _currentSource = await CreateSourceAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
                             break;
                         }
                     case TrackSourceKind.OnlineMusic:
@@ -451,8 +450,7 @@ namespace MusicPlayer.Services
                                 if (string.IsNullOrWhiteSpace(resolvedUrl))
                                     throw new InvalidOperationException("音源未能返回有效的播放链接");
                                 // 模块 G2：headers 透传（与 ResolvedStream 相同策略）
-                                var withHeaders = await HttpMediaSourceFactory.TryCreateAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
-                                _currentSource = withHeaders ?? MediaSource.CreateFromUri(new Uri(resolvedUrl));
+                                _currentSource = await CreateSourceAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
                             }
                             catch (Exception) when (InvalidateOnlineUrl != null && !ReferenceEquals(_onlineRetryTrack, track))
                             {
@@ -465,8 +463,7 @@ namespace MusicPlayer.Services
                                 resolvedHeaders = h2;
                                 if (string.IsNullOrWhiteSpace(resolvedUrl))
                                     throw new InvalidOperationException("音源未能返回有效的播放链接");
-                                var withHeaders2 = await HttpMediaSourceFactory.TryCreateAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
-                                _currentSource = withHeaders2 ?? MediaSource.CreateFromUri(new Uri(resolvedUrl));
+                                _currentSource = await CreateSourceAsync(resolvedUrl, resolvedHeaders).ConfigureAwait(true);
                             }
                             break;
                         }
@@ -506,10 +503,10 @@ namespace MusicPlayer.Services
             // ---- 封面链路诊断（第 1 步）：源字节长度/源图尺寸/解码后大图尺寸，写 %TEMP%\cover_diag.log ----
             try
             {
-                string srcSize = diagBytes != null ? GetSourcePixelSize(diagBytes) : "(无字节，WinRT 缩略图路径)";
+                string srcSize = diagBytes != null ? ImageUtil.DescribeSourceSize(diagBytes) : "(无字节，WinRT 缩略图路径)";
                 string line = $"[CoverDiag] {DateTime.Now:HH:mm:ss} \"{track.Title}\" src={diagSource} " +
                     $"bytes={(diagBytes?.Length.ToString() ?? "-")} srcPx={srcSize} " +
-                    $"small={PxOf(thumb.art)} large={PxOf(artLarge)} largeTarget={(diagBytes != null ? LargeDecodeWidth(diagBytes) : LargeDecodeWidth(null))}";
+                    $"small={ImageUtil.Describe(thumb.art)} large={ImageUtil.Describe(artLarge)} largeTarget={(diagBytes != null ? LargeDecodeWidth(diagBytes) : LargeDecodeWidth(null))}";
                 System.IO.File.AppendAllText(
                     System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cover_diag.log"), line + Environment.NewLine);
             }
@@ -544,6 +541,14 @@ namespace MusicPlayer.Services
         }
 
         /// <summary>延迟关闭"切歌中"标记；若期间又切了歌（世代已变）则直接返回。</summary>
+        /// <summary>把解析出的 URL 与透传 headers 包成 MediaSource；
+        /// headers 不受支持或为空时回落到 <see cref="MediaSource.CreateFromUri"/>。</summary>
+        private static async Task<MediaSource> CreateSourceAsync(string url, Dictionary<string, string>? headers)
+        {
+            var withHeaders = await HttpMediaSourceFactory.TryCreateAsync(url, headers).ConfigureAwait(true);
+            return withHeaders ?? MediaSource.CreateFromUri(new Uri(url));
+        }
+
         private async Task EndSwitchWindowAsync(int epoch)
         {
             try { await Task.Delay(1200).ConfigureAwait(true); } catch { /* ignore */ }
@@ -1121,8 +1126,8 @@ namespace MusicPlayer.Services
                     {
                         var data = bytes;
                         var decoded = await Task.Run(() => (
-                            thumb: BytesToBitmap(data),
-                            large: BytesToBitmap(data, LargeDecodeWidth(data)))).ConfigureAwait(true);
+                            thumb: ImageUtil.FromBytes(data, 320),
+                            large: ImageUtil.FromBytes(data, LargeDecodeWidth(data)))).ConfigureAwait(true);
                         thumb = decoded.thumb;
                         large = decoded.large;
                         smtc = await BytesToStreamRefAsync(data).ConfigureAwait(true);
@@ -1148,8 +1153,8 @@ namespace MusicPlayer.Services
                     {
                         var data = bytes;
                         var decoded = await Task.Run(() => (
-                            thumb: BytesToBitmap(data, 320),
-                            large: BytesToBitmap(data, LargeDecodeWidth(data)))).ConfigureAwait(true);
+                            thumb: ImageUtil.FromBytes(data, 320),
+                            large: ImageUtil.FromBytes(data, LargeDecodeWidth(data)))).ConfigureAwait(true);
                         thumb = decoded.thumb;
                         large = decoded.large;
                         smtc = await BytesToStreamRefAsync(data).ConfigureAwait(true);
@@ -1195,30 +1200,8 @@ namespace MusicPlayer.Services
             }
             catch { /* no art available */ }
 
-            return (BytesToBitmap(bytes), BytesToBitmap(bytes, largeWidth),
+            return (ImageUtil.FromBytes(bytes, 320), ImageUtil.FromBytes(bytes, largeWidth),
                 await BytesToStreamRefAsync(bytes));
-        }
-
-        private static BitmapImage? BytesToBitmap(byte[]? bytes, int decodeWidth = 320)
-        {
-            if (bytes == null || bytes.Length == 0) return null;
-            try
-            {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                // 封顶解码尺寸：封面原图常达 500~1500px，界面最大显示 144px
-                // （DecodePixelWidth 即解码后位图的物理像素宽，等价 WinUI 的 DecodePixelType.Physical）
-                bmp.DecodePixelWidth = decodeWidth;
-                using (var ms = new MemoryStream(bytes))
-                {
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                }
-                bmp.Freeze();
-                return bmp;
-            }
-            catch { return null; }
         }
 
         /// <summary>全屏封面大图的解码宽度：按最大可能封面逻辑像素 × DPI × 1.15 倍超采样，
@@ -1233,38 +1216,10 @@ namespace MusicPlayer.Services
             double maxCover = 400;
             try { double v = MaxCoverWidthProvider?.Invoke() ?? 0; if (v > 0) maxCover = v; } catch { }
             int target = Math.Max(320, (int)Math.Ceiling(maxCover * dpi * 1.15));
-            int srcW = bytes != null ? GetSourcePixelWidth(bytes) : 0;
+            int srcW = bytes != null ? ImageUtil.GetSourcePixelWidth(bytes) : 0;
             if (srcW > 0) target = Math.Min(target, srcW);
             return target;
         }
-
-        /// <summary>只读图片元数据（DelayCreation 不解码像素），取源图原始像素宽；失败返回 0。</summary>
-        private static int GetSourcePixelWidth(byte[] bytes)
-        {
-            try
-            {
-                using var ms = new MemoryStream(bytes);
-                var frame = BitmapFrame.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                return frame.PixelWidth;
-            }
-            catch { return 0; }
-        }
-
-        /// <summary>诊断用：源图 "宽x高"（只读元数据，不解码像素）。</summary>
-        private static string GetSourcePixelSize(byte[] bytes)
-        {
-            try
-            {
-                using var ms = new MemoryStream(bytes);
-                var frame = BitmapFrame.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                return $"{frame.PixelWidth}x{frame.PixelHeight}";
-            }
-            catch { return "unreadable"; }
-        }
-
-        /// <summary>诊断用：位图解码后 "宽x高"。</summary>
-        private static string PxOf(BitmapImage? bmp)
-            => bmp == null ? "null" : $"{bmp.PixelWidth}x{bmp.PixelHeight}";
 
         private static async Task<RandomAccessStreamReference?> BytesToStreamRefAsync(byte[]? bytes)
         {

@@ -77,6 +77,15 @@ namespace MusicPlayer.Controls
         private const double HoverTau = 0.18;            // 悬停变清晰/离开恢复的阻尼时间常数
         private const double BrowseResumeSeconds = 3.0;  // 停止操作后恢复自动跟随的等待时间
 
+        // ---- 逐行错峰滚动（Apple Music 风格） ----
+        // 每一行不直接使用全局滚动偏移，而是读取该偏移在 (现在 - 行延迟) 时刻的值：
+        // 上方的行先动、下方的行依次跟上。滚动本身仍由 _scrollOffset 的原有阻尼逻辑推进，
+        // 这里只做时间平移，不改变滚动速度曲线。
+        private const double StaggerStepSeconds = 0.05;  // 相邻两行的启动间隔
+        private const double StaggerMaxDelaySeconds = 0.30; // 单行最大延迟
+        private const double StaggerSettlePixels = 0.5;  // 判定"已静止"的像素阈值
+        private const int StaggerHistoryCapacity = 192;  // 滚动位置历史（约 1 秒）
+
         // ===================== 宿主回调 =====================
         /// <summary>当前播放位置（秒，原始播放位置，不含歌词延迟，与原渲染循环一致）。</summary>
         public Func<double>? PositionSeconds { get; set; }
@@ -99,6 +108,22 @@ namespace MusicPlayer.Controls
         private double _fontSize = 27;
         private int _weightIndex = 1; // 0=Regular 1=Bold 2=Heavy
         private bool _fullscreen;
+        // 桌面歌词模式：只绘制当前行 + 译文，固定居中、无滚动/模糊/交互。
+        private bool _desktopMode;
+        // 桌面歌词当前显示的行：句间空隙保持上一行，避免时间抖动时闪回第一行。
+        private int _desktopLineIndex = -1;
+        private long _deskBackSinceMs;
+        // 主界面/标题栏当前的歌词行（由桌面窗口按 CurrentLyricIndex 同步）。
+        // 它比桌面视图自己的时间更权威，能避免本地时间抖动时闪回旧行。
+        private int _desktopLineOverride = -1;
+
+        /// <summary>设置桌面歌词应显示的行（-1 表示交回视图按时间自行选择）。</summary>
+        public void SetDesktopLineOverride(int index)
+        {
+            if (_desktopLineOverride == index) return;
+            _desktopLineOverride = index;
+            _forceRedraw = true;
+        }
 
         private static SKTypeface? _tfRegular, _tfBold, _tfHeavy;
         // 主字体（内嵌 AlibabaPuHuiTi）缺字时的系统 fallback 缓存：按码点缓存，
@@ -186,6 +211,16 @@ namespace MusicPlayer.Controls
         private double _browseIdle;   // 最近一次滚轮操作后的静止时长
         private bool _hovering;       // 鼠标悬停歌词区域：临时清除全部模糊
         private double _hoverAmount;  // 0=正常，1=完全悬停；用于透明度/模糊平滑过渡
+
+        // 逐行错峰滚动：每行读取"延迟后"的全局滚动偏移，形成由上到下的依次上拉。
+        private readonly double[] _scrollHistTime = new double[StaggerHistoryCapacity];
+        private readonly double[] _scrollHistOffset = new double[StaggerHistoryCapacity];
+        private int _scrollHistStart;
+        private int _scrollHistCount;
+        private double _frameClock;               // 单调递增的动画时钟（秒）
+        private double[] _lineScroll = Array.Empty<double>(); // 每行实际使用的滚动偏移
+        private double[] _lineDelay = Array.Empty<double>();  // 每行启动延迟（秒）
+        private bool _staggerMoving;              // 本帧是否有行仍在错峰追赶（驱动重绘）
 
         // 间奏
         private double _interludeLift = double.NaN;
@@ -557,8 +592,8 @@ namespace MusicPlayer.Controls
 
             PreviewMouseLeftButtonUp += OnMouseUp;
             PreviewMouseWheel += OnMouseWheel;
-            MouseEnter += (_, _) => { _hovering = true; _forceRedraw = true; };
-            MouseLeave += (_, _) => { _hovering = false; _forceRedraw = true; };
+            MouseEnter += (_, _) => { if (_desktopMode) return; _hovering = true; _forceRedraw = true; };
+            MouseLeave += (_, _) => { if (_desktopMode) return; _hovering = false; _forceRedraw = true; };
             Unloaded += (_, _) =>
             {
                 DisposeLayoutPaths(_layouts);
@@ -617,6 +652,15 @@ namespace MusicPlayer.Controls
             }
         }
 
+        /// <summary>按当前字体缓存测量一段文本宽度（供桌面歌词窗口做单行字号自适应）。</summary>
+        public double MeasureTextWidth(string text, double fontSize, int weightIndex)
+        {
+            if (string.IsNullOrEmpty(text) || fontSize <= 0) return 0;
+            var tf = GetMainTypeface(weightIndex);
+            var font = GetFont(tf, (float)fontSize);
+            return MeasureTextWithFallback(font, text);
+        }
+
         public void SetFullscreen(bool fullscreen)
         {
             if (_fullscreen != fullscreen)
@@ -625,6 +669,113 @@ namespace MusicPlayer.Controls
                 _layoutDirty = true;
                 _forceRedraw = true;
             }
+        }
+
+        /// <summary>桌面歌词单行模式：只画当前行+译文，固定居中，取消滚动/模糊/悬停/点击交互。</summary>
+        public void SetDesktopMode(bool on)
+        {
+            if (_desktopMode == on) return;
+            _desktopMode = on;
+            _hovering = false;
+            _hoverAmount = 0;
+            _forceRedraw = true;
+        }
+
+        public bool DesktopMode => _desktopMode;
+
+        /// <summary>把窗口拖到当前行需要显示的文案（主行 + 译文），供窗口做字号自适应。</summary>
+        public bool TryGetDesktopLineText(out string mainText, out string? translation)
+        {
+            mainText = "";
+            translation = null;
+            int idx = FindDesktopLineIndex();
+            if (idx < 0 || idx >= _lines.Length) return false;
+            var line = _lines[idx];
+            mainText = line.Text ?? "";
+            translation = !string.IsNullOrWhiteSpace(line.Translation)
+                ? line.Translation
+                : line.BackgroundTranslation;
+            return mainText.Length > 0 || !string.IsNullOrWhiteSpace(translation);
+        }
+
+        /// <summary>当前应显示在桌面歌词上的行：优先正在唱的主行（抢唱/重叠取较晚开始），
+        /// 句间空隙保持上一行；只有连续多帧确认时间回退（真实 seek）才切回更早的行，
+        /// 避免播放位置抖动时闪回开头。</summary>
+        private int FindDesktopLineIndex()
+        {
+            int n = _lines.Length;
+            if (n == 0) return -1;
+
+            // 0) 主界面当前行（标题栏歌词）优先：桌面视图与主界面严格同步，
+            //    不再受桌面视图自身时间抖动影响而闪回更早的行。
+            if (_desktopLineOverride >= 0 && _desktopLineOverride < n)
+            {
+                _desktopLineIndex = _desktopLineOverride;
+                _deskBackSinceMs = 0;
+                return _desktopLineOverride;
+            }
+
+            // 1) 正在唱的行优先。
+            int singing = -1;
+            for (int i = 0; i < n; i++)
+            {
+                if (!_singing[i]) continue;
+                if (singing < 0) { singing = i; continue; }
+                bool duet = _lines[i].IsDuetSecondary;
+                bool curDuet = _lines[singing].IsDuetSecondary;
+                if (!duet && curDuet) singing = i;
+                else if (duet == curDuet && _lineStarts[i] > _lineStarts[singing]) singing = i;
+            }
+            if (singing >= 0)
+            {
+                _desktopLineIndex = singing;
+                _deskBackSinceMs = 0;
+                return singing;
+            }
+
+            // 2) 没有行在唱：按时间找"最后已开始"的行。
+            int candidate = -1;
+            for (int i = n - 1; i >= 0; i--)
+                if (_lineStarts[i] <= _curSeconds + 0.0001 && !_lines[i].IsDuetSecondary) { candidate = i; break; }
+            if (candidate < 0)
+                for (int i = n - 1; i >= 0; i--)
+                    if (_lineStarts[i] <= _curSeconds + 0.0001) { candidate = i; break; }
+            if (candidate < 0) candidate = 0;
+
+            if (_desktopLineIndex < 0 || _desktopLineIndex >= n)
+            {
+                _desktopLineIndex = candidate;
+                _deskBackSinceMs = 0;
+                return candidate;
+            }
+
+            // 3) 句间空隙：保持上一行；疑似回退（时间抖动/seek）需持续 200ms 才确认，
+            //    避免播放位置短暂抖动时闪回很靠前的歌词。
+            if (candidate < _desktopLineIndex)
+            {
+                long now = Environment.TickCount64;
+                if (_deskBackSinceMs == 0) _deskBackSinceMs = now;
+                else if (now - _deskBackSinceMs >= 200)
+                {
+                    _desktopLineIndex = candidate;
+                    _deskBackSinceMs = 0;
+                }
+                return _desktopLineIndex;
+            }
+
+            _deskBackSinceMs = 0;
+            if (candidate > _desktopLineIndex) _desktopLineIndex = candidate; // 快进/新行
+            return _desktopLineIndex;
+        }
+
+        private void DrawDesktop(SKCanvas canvas, float viewW, float viewH)
+        {
+            int idx = FindDesktopLineIndex();
+            if (idx < 0 || idx >= _layouts.Length) return;
+            var layout = _layouts[idx];
+            if (layout == null) return;
+            float top = Math.Max(0, (viewH - layout.ContentHeight) / 2f);
+            DrawLine(canvas, idx, layout, top, 255, viewW, true);
         }
 
         public void ResetScroll()
@@ -639,6 +790,15 @@ namespace MusicPlayer.Controls
             _hoverAmount = 0;
             _lastFrameTs = TimeSpan.Zero;
             _prevScroll = double.NaN; _prevLift = double.NaN; _prevCur = double.NaN;
+            // 逐行错峰状态一并复位：下一次布局后所有行从同一个位置重新开始。
+            ResetScrollHistory();
+            _lineScroll = Array.Empty<double>();
+            _lineDelay = Array.Empty<double>();
+            _staggerMoving = false;
+            // 桌面歌词行缓存复位：换歌词/换曲后重新按时间定位。
+            _desktopLineIndex = -1;
+            _deskBackSinceMs = 0;
+            _desktopLineOverride = -1;
             _forceRedraw = true;
         }
 
@@ -803,10 +963,12 @@ namespace MusicPlayer.Controls
             }
 
             // ---- 吸附（数据/尺寸变化后的首帧） ----
+            bool snapped = false;
             if (_snapPending)
             {
                 _scrollOffset = _scrollTarget;
                 _snapPending = false;
+                snapped = true;
             }
             else if (!_browsing)
             {
@@ -861,6 +1023,12 @@ namespace MusicPlayer.Controls
                 _interludeLift = double.NaN;
             }
 
+            // ---- 逐行错峰滚动 ----
+            // 滚轮浏览、seek 吸附、间奏位移期间保持整块移动（与 AMLL 的 disableStagger 一致），
+            // 只有正常播放时的换行滚动才启用阶梯延迟。
+            bool staggerDisabled = _browsing || snapped || (interlude != null && liftValid);
+            UpdateStaggerScroll(dt, staggerDisabled);
+
             // ---- 行级样式（透明度/模糊/强调/增幅） ----
             bool stylesMoving = UpdateLineStates(stylePlayLine, _anchorIdx, cur, dt, interlude);
 
@@ -884,6 +1052,7 @@ namespace MusicPlayer.Controls
                 || interludeAnimating
                 || double.IsNaN(_prevScroll)
                 || Math.Abs(_scrollOffset - _prevScroll) > 0.01
+                || _staggerMoving
                 || Math.Abs(_liftValue - _prevLift) > 0.01
                 || stylesMoving;
             _prevCur = cur;
@@ -899,6 +1068,144 @@ namespace MusicPlayer.Controls
                 _forceRedraw = false;
                 _skia.InvalidateVisual();
             }
+        }
+
+        /// <summary>
+        /// 逐行错峰滚动：静止时按当前可见顺序刷新每行的启动延迟；滚动过程中，
+        /// 每行读取"全局滚动偏移在 (现在 − 该行延迟) 时刻"的历史值。
+        /// 因此每行都严格沿原滚动曲线运动，只是启动先后不同——<see cref="_scrollOffset"/>
+        /// 的目标、阻尼时间常数、间奏/滚轮逻辑全部不变。
+        /// </summary>
+        private void UpdateStaggerScroll(double dt, bool disabled)
+        {
+            _frameClock += dt;
+
+            int n = _layouts.Length;
+            if (_lineScroll.Length != n || _lineDelay.Length != n)
+            {
+                _lineScroll = new double[n];
+                _lineDelay = new double[n];
+                for (int i = 0; i < n; i++) _lineScroll[i] = _scrollOffset;
+                ResetScrollHistory();
+            }
+
+            if (disabled)
+            {
+                // 整块移动（滚轮浏览 / seek / 间奏）：所有行对齐同一偏移，
+                // 历史只保留当前值，退出后从当前位置重新开始错峰，避免回跳。
+                ResetScrollHistory();
+                PushScrollHistory(_frameClock, _scrollOffset);
+                _staggerMoving = false;
+                for (int i = 0; i < n; i++)
+                {
+                    if (Math.Abs(_lineScroll[i] - _scrollOffset) > 0.01) _staggerMoving = true;
+                    _lineScroll[i] = _scrollOffset;
+                }
+                return;
+            }
+
+            PushScrollHistory(_frameClock, _scrollOffset);
+
+            // 静止判定：主偏移已到目标，且所有行都已完成各自的延迟追随。
+            // 只在静止时刷新延迟，滚动途中保持延迟不变，避免延迟变化造成行位置跳变。
+            bool settled = Math.Abs(_scrollOffset - _scrollTarget) < StaggerSettlePixels;
+            if (settled)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (Math.Abs(_lineScroll[i] - _scrollOffset) > StaggerSettlePixels)
+                    {
+                        settled = false;
+                        break;
+                    }
+                }
+            }
+
+            if (settled)
+            {
+                int first = FindFirstVisibleLine();
+                for (int i = 0; i < n; i++)
+                {
+                    _lineDelay[i] = i < first
+                        ? 0
+                        : Math.Min(StaggerMaxDelaySeconds, (i - first) * StaggerStepSeconds);
+                    _lineScroll[i] = _scrollOffset;
+                }
+                _staggerMoving = false;
+                return;
+            }
+
+            _staggerMoving = false;
+            for (int i = 0; i < n; i++)
+            {
+                double target = ScrollHistoryAt(_frameClock - _lineDelay[i]);
+                if (Math.Abs(target - _lineScroll[i]) > 0.01) _staggerMoving = true;
+                _lineScroll[i] = target;
+            }
+        }
+
+        /// <summary>当前主偏移下第一条可见行（顶部仍有一部分在视口内）。</summary>
+        private int FindFirstVisibleLine()
+        {
+            for (int i = 0; i < _lineTops.Length; i++)
+            {
+                if (_lineTops[i] - _scrollOffset + _layouts[i].BlockHeight >= -1) return i;
+            }
+            return Math.Max(0, _lineTops.Length - 1);
+        }
+
+        private void ResetScrollHistory()
+        {
+            _scrollHistStart = 0;
+            _scrollHistCount = 0;
+        }
+
+        private void PushScrollHistory(double time, double offset)
+        {
+            if (_scrollHistCount == StaggerHistoryCapacity)
+            {
+                _scrollHistTime[_scrollHistStart] = time;
+                _scrollHistOffset[_scrollHistStart] = offset;
+                _scrollHistStart = (_scrollHistStart + 1) % StaggerHistoryCapacity;
+            }
+            else
+            {
+                int idx = (_scrollHistStart + _scrollHistCount) % StaggerHistoryCapacity;
+                _scrollHistTime[idx] = time;
+                _scrollHistOffset[idx] = offset;
+                _scrollHistCount++;
+            }
+
+            // 只保留最大延迟 + 余量所需的历史。
+            while (_scrollHistCount > 2 &&
+                   _scrollHistTime[_scrollHistStart] < time - (StaggerMaxDelaySeconds + 0.2))
+            {
+                _scrollHistStart = (_scrollHistStart + 1) % StaggerHistoryCapacity;
+                _scrollHistCount--;
+            }
+        }
+
+        /// <summary>取历史中指定时刻的滚动偏移（线性插值）。</summary>
+        private double ScrollHistoryAt(double time)
+        {
+            if (_scrollHistCount == 0) return _scrollOffset;
+            int first = _scrollHistStart;
+            int last = (_scrollHistStart + _scrollHistCount - 1) % StaggerHistoryCapacity;
+            if (time <= _scrollHistTime[first]) return _scrollHistOffset[first];
+            if (time >= _scrollHistTime[last]) return _scrollHistOffset[last];
+
+            for (int k = 0; k < _scrollHistCount - 1; k++)
+            {
+                int a = (_scrollHistStart + k) % StaggerHistoryCapacity;
+                int b = (a + 1) % StaggerHistoryCapacity;
+                if (time <= _scrollHistTime[b])
+                {
+                    double span = _scrollHistTime[b] - _scrollHistTime[a];
+                    double f = span > 1e-6 ? (time - _scrollHistTime[a]) / span : 1.0;
+                    return _scrollHistOffset[a] + (_scrollHistOffset[b] - _scrollHistOffset[a]) * f;
+                }
+            }
+            return _scrollHistOffset[last];
         }
 
         /// <summary>邻近行是否有词正在擦除/微升/强调，或刚刚进入开始时刻。
@@ -1538,10 +1845,18 @@ namespace MusicPlayer.Controls
             int n = _lines.Length;
             _frameCounter++;
 
+            if (_desktopMode)
+            {
+                DrawDesktop(canvas, viewW, viewH);
+                return;
+            }
+
             for (int i = 0; i < n; i++)
             {
                 var layout = _layouts[i];
-                double top = _lineTops[i] - _scrollOffset;
+                // 每行使用自己的错峰滚动偏移：上方行先动、下方行依次跟上。
+                double lineScroll = _lineScroll.Length == _layouts.Length ? _lineScroll[i] : _scrollOffset;
+                double top = _lineTops[i] - lineScroll;
                 if (i <= _liftLastIdx) top += _liftValue;
 
                 // 强调词的辉光/缩放/上浮会超出文字包围盒；有强调动画时给图层/剔除边界留空间。
@@ -1682,8 +1997,7 @@ namespace MusicPlayer.Controls
                 }
             }
             fingerprint = h;
-            return dynamic;
-        }
+            return dynamic;        }
 
         private static long MakeImageKey(int a, int b, int c, int d, int e)
         {
@@ -1886,7 +2200,7 @@ namespace MusicPlayer.Controls
         }
 
         private void DrawLine(SKCanvas canvas, int i, LineLayout layout,
-            float top, byte alpha, float viewW)
+            float top, byte alpha, float viewW, bool forceActive = false)
         {
             var line = _lines[i];
             var paint = _textPaint;
@@ -1901,7 +2215,7 @@ namespace MusicPlayer.Controls
                 float topPad = (layout.MainLineHeight - textH) / 2f;
 
                 var segs = line.Segments!;
-                bool wordWindow = _singing[i] || Math.Abs(i - _playLine) <= WordRange;
+                bool wordWindow = forceActive || _singing[i] || Math.Abs(i - _playLine) <= WordRange;
                 bool complete = _curSeconds > _lineEnds[i] + 0.05;
                 foreach (var wb in layout.Words)
                 {
@@ -1912,7 +2226,8 @@ namespace MusicPlayer.Controls
                     if (wordWindow)
                     {
                         progress = complete ? 1 : WordProgress(seg, _curSeconds);
-                        if (_curSeconds >= seg.Start)
+                        // 桌面歌词不播放词级微升动画。
+                        if (!_desktopMode && _curSeconds >= seg.Start)
                             wordLift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
                     }
                     DrawWord(canvas, font, wb, seg, padX + wb.X, baseline, alpha,
@@ -1926,7 +2241,7 @@ namespace MusicPlayer.Controls
                 float textH = -fm.Ascent + fm.Descent;
                 float topPad = (layout.MainLineHeight - textH) / 2f;
                 paint.Shader = null;
-                paint.Color = WithAlpha(_active[i] ? _accent : _inactive, alpha);
+                paint.Color = WithAlpha(forceActive || _active[i] ? _accent : _inactive, alpha);
 
                 for (int r = 0; r < layout.WholeLines.Count; r++)
                 {
@@ -1938,7 +2253,8 @@ namespace MusicPlayer.Controls
                 }
             }
 
-            // 和声副行：词级——BackgroundSegments 独立时间轴逐字擦除 + 微升，对齐随主行
+            // 和声副行：词级——BackgroundSegments 独立时间轴逐字擦除 + 微升，对齐随主行。
+            // 桌面歌词也显示伴唱（不再跳过）。
             if (layout.HasHarmony)
             {
                 var font = layout.HarmonyFont!;
@@ -1958,7 +2274,7 @@ namespace MusicPlayer.Controls
                     if (hWordWindow)
                     {
                         progress = WordProgress(seg, _curSeconds);
-                        if (_curSeconds >= seg.Start)
+                        if (!_desktopMode && _curSeconds >= seg.Start)
                             wordLift = (float)(WordLiftPixels * Smootherstep(Math.Clamp((_curSeconds - seg.Start) / WordLiftRamp, 0, 1)));
                     }
                     DrawWord(canvas, font, wb, seg, padX + wb.X, baseline, hAlpha,
@@ -1966,15 +2282,16 @@ namespace MusicPlayer.Controls
                 }
             }
 
-            // 译文副行（Regular，对齐随主行：普通模式居中 / 全屏左对齐）
+            // 译文副行（对齐随主行：普通模式居中 / 全屏左对齐）
             if (layout.HasTranslation)
             {
                 var font = layout.TransFont!;
                 var fm = font.Metrics;
                 float textH = -fm.Ascent + fm.Descent;
                 float topPad = (layout.TransLineHeight - textH) / 2f;
+                // 译文固定使用 100% 强调色，不做高亮过渡。
                 paint.Shader = null;
-                paint.Color = WithAlpha(_translation, alpha);
+                paint.Color = WithAlpha(_accent, alpha);
                 for (int r = 0; r < layout.TransLines.Count; r++)
                 {
                     string txt = layout.TransLines[r];
@@ -2719,6 +3036,7 @@ namespace MusicPlayer.Controls
         // ===================== 鼠标交互：滚轮浏览 + 点击跳转 =====================
         private void OnMouseWheel(object sender, MouseWheelEventArgs e)
         {
+            if (_desktopMode) return;
             if (_lines.Length == 0) return;
             if (!_browsing)
             {
@@ -2736,9 +3054,10 @@ namespace MusicPlayer.Controls
 
         private void OnMouseUp(object sender, MouseButtonEventArgs e)
         {
+            if (_desktopMode) return;
             if (_lines.Length == 0) return;
-            double layoutY = e.GetPosition(this).Y + _scrollOffset;
-            int idx = HitTestLine(layoutY);
+            double viewY = e.GetPosition(this).Y;
+            int idx = HitTestLine(viewY);
             if (idx >= 0)
             {
                 _browsing = false; // 点击跳转后立即恢复自动跟随
@@ -2747,11 +3066,14 @@ namespace MusicPlayer.Controls
             e.Handled = true;
         }
 
-        private int HitTestLine(double layoutY)
+        /// <summary>按每行实际绘制位置命中（错峰滚动期间各行偏移不同）。</summary>
+        private int HitTestLine(double viewY)
         {
             for (int i = 0; i < _layouts.Length; i++)
             {
-                if (layoutY >= _lineTops[i] && layoutY < _lineTops[i] + _layouts[i].BlockHeight)
+                double lineScroll = _lineScroll.Length == _layouts.Length ? _lineScroll[i] : _scrollOffset;
+                double top = _lineTops[i] - lineScroll;
+                if (viewY >= top && viewY < top + _layouts[i].BlockHeight)
                     return i;
             }
             return -1;

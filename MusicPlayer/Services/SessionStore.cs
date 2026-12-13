@@ -12,9 +12,7 @@ namespace MusicPlayer.Services
     /// </summary>
     public static class SessionStore
     {
-        private static string StoreDir => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPlayer");
-        private static string StorePath => Path.Combine(StoreDir, "session.json");
+        private static string StorePath => AppPaths.FilePath("session.json");
 
         /// <summary>队列中的一首歌（本地/网络两种形态的并集，按 Kind 区分）。</summary>
         public sealed class TrackItem
@@ -69,12 +67,8 @@ namespace MusicPlayer.Services
         {
             try
             {
-                Directory.CreateDirectory(StoreDir);
-                // 先写临时文件再替换，避免中途退出留下半截 JSON
-                var tmp = StorePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(state));
-                if (File.Exists(StorePath)) File.Delete(StorePath);
-                File.Move(tmp, StorePath);
+                // 原子写：tmp + .bak，断电/崩溃不会留下半截 JSON。
+                AtomicFile.WriteAllText(StorePath, JsonSerializer.Serialize(state));
             }
             catch (Exception ex)
             {

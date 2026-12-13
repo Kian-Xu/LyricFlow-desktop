@@ -23,9 +23,7 @@ namespace MusicPlayer.Services
         private const int ThumbWidth = 200;
         private const int JpegQuality = 86;
 
-        private static readonly string Dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MusicPlayer", "thumbs");
+        private static readonly string Dir = AppPaths.DirPath("thumbs");
 
         private static bool _dirReady;
         private static int _hits, _misses;

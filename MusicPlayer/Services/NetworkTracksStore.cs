@@ -11,9 +11,7 @@ namespace MusicPlayer.Services
     /// </summary>
     public static class NetworkTracksStore
     {
-        private static string StoreDir => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPlayer");
-        private static string StorePath => Path.Combine(StoreDir, "network-tracks.json");
+        private static string StorePath => AppPaths.FilePath("network-tracks.json");
 
         public sealed class Item
         {
@@ -51,12 +49,7 @@ namespace MusicPlayer.Services
         {
             try
             {
-                Directory.CreateDirectory(StoreDir);
-                // 先写临时文件再替换，避免中途退出留下半截 JSON
-                var tmp = StorePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(items));
-                if (File.Exists(StorePath)) File.Delete(StorePath);
-                File.Move(tmp, StorePath);
+                AtomicFile.WriteAllText(StorePath, JsonSerializer.Serialize(items));
             }
             catch (Exception ex)
             {

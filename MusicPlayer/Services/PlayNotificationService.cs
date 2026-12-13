@@ -18,9 +18,7 @@ namespace MusicPlayer.Services
     internal static class PlayNotificationService
     {
         // 通知封面落盘目录：%LocalAppData%\LyricFlow\notify-cover\
-        private static readonly string CoverDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LyricFlow", "notify-cover");
+        private static readonly string CoverDir = AppPaths.DirPath("notify-cover");
         /// <summary>通知封面缓存上限：超过后只保留最近的一部分，避免长期使用磁盘只增不减。</summary>
         private const int MaxCachedCovers = 40;
 

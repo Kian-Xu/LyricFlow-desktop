@@ -13,9 +13,7 @@ namespace MusicPlayer.Services
     /// </summary>
     internal sealed class SourceRepository
     {
-        private static readonly string StoreDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MusicPlayer", "sources");
+        private static readonly string StoreDir = AppPaths.DirPath("sources");
         private static readonly string ScriptsDir = Path.Combine(StoreDir, "scripts");
         private static readonly string IndexPath = Path.Combine(StoreDir, "index.json");
 
@@ -90,7 +88,7 @@ namespace MusicPlayer.Services
                 existing.Enabled = info.Enabled;
                 existing.ScriptFile = fileName;
                 existing.SourceMetadata = new Dictionary<string, string>(info.SourceMetadata, StringComparer.OrdinalIgnoreCase);
-                File.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
+                AtomicFile.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
             }
             catch (Exception ex)
             {
@@ -106,7 +104,7 @@ namespace MusicPlayer.Services
                 var s = list.FirstOrDefault(x => x.Id == id);
                 if (s == null) return;
                 s.Enabled = enabled;
-                File.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
+                AtomicFile.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
             }
             catch { /* ignore */ }
         }
@@ -121,7 +119,7 @@ namespace MusicPlayer.Services
                 if (s != null)
                 {
                     list.Remove(s);
-                    File.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
+                    AtomicFile.WriteAllText(IndexPath, JsonSerializer.Serialize(list, JsonOpts));
                     if (!string.IsNullOrWhiteSpace(s.ScriptFile))
                     {
                         var p = Path.Combine(ScriptsDir, s.ScriptFile);

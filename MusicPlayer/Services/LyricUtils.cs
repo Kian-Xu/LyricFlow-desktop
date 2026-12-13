@@ -1,24 +1,17 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
+using MusicPlayer.Models;
 
 namespace MusicPlayer.Services
 {
-    /// <summary>解析后的单行歌词（供合并用）。</summary>
-    public sealed class RawLyricLine
-    {
-        public TimeSpan Time { get; init; }
-        public string Text { get; set; } = "";
-    }
-
     /// <summary>
     /// 模块 I：歌词格式兼容。
     /// - 源可能直接返回 LRC 字符串（不是 URL）
     /// - 源可能返回 { lyric, tlyric, rlyric, lxlyric } 对象（JSON）
     /// - 源可能返回 { lyric: '`http://...`' } 这种 URL 包装
-    /// - 时间格式兼容 [mm:ss.xx] / [mm:ss.xxx] / [mm:ss]（解析交给 LrcParser）
-    /// - 翻译歌词按时间戳合并到主歌词
+    /// - 时间格式统一交给 <see cref="LrcParser"/> 解析（[mm:ss.xx] / [mm:ss.xxx] / [mm:ss] / [mm:ss,xxx]）
+    /// - 翻译歌词按时间戳合并到主歌词行（写入 LyricLine.Translation，不再拼接文本再解析）
     /// - 解析失败返回空歌词对象，不抛异常
     /// </summary>
     internal static class LyricUtils
@@ -83,89 +76,53 @@ namespace MusicPlayer.Services
             return null;
         }
 
-        /// <summary>按时间戳把翻译歌词合并到主歌词（同毫秒匹配，追加 " / 翻译"；无匹配的翻译独立成行）。</summary>
-        public static string MergeTranslation(string mainLrc, string translationLrc)
+        /// <summary>
+        /// 把翻译轨按时间戳并入主歌词行：时间戳相同的主行写入 <see cref="LyricLine.Translation"/>，
+        /// 由渲染层显示为副行；主轨没有对应时间戳的翻译行作为独立普通行保留。
+        /// 两轨都由 <see cref="LrcParser.Parse"/> 解析，时间格式/换行/offset 与本地歌词完全一致。
+        /// </summary>
+        public static IReadOnlyList<LyricLine> MergeTranslationLines(string mainLrc, string? translationLrc)
         {
-            if (string.IsNullOrWhiteSpace(mainLrc)) return mainLrc ?? "";
-            if (string.IsNullOrWhiteSpace(translationLrc)) return mainLrc;
+            var main = LrcParser.Parse(mainLrc);
+            if (main.Count == 0) return main;
+            if (string.IsNullOrWhiteSpace(translationLrc)) return main;
 
-            var main = ParseLrcLines(mainLrc);
-            var trans = ParseLrcLines(translationLrc);
-            if (main.Count == 0 || trans.Count == 0) return mainLrc;
+            var trans = LrcParser.Parse(translationLrc);
+            if (trans.Count == 0) return main;
 
             var transMap = new Dictionary<long, string>();
             foreach (var t in trans)
             {
-                var key = t.Time.Ticks;
-                if (!transMap.ContainsKey(key)) transMap[key] = t.Text;
+                if (string.IsNullOrWhiteSpace(t.Text)) continue;
+                transMap.TryAdd(t.Time.Ticks, t.Text);
             }
 
-            var matchedTrans = new HashSet<long>();
+            var result = new List<LyricLine>(main.Count + 4);
+            var matched = new HashSet<long>();
             foreach (var line in main)
             {
-                if (string.IsNullOrWhiteSpace(line.Text)) continue;
-                if (transMap.TryGetValue(line.Time.Ticks, out var tt) && !string.IsNullOrWhiteSpace(tt))
+                if (transMap.TryGetValue(line.Time.Ticks, out var text) &&
+                    !line.HasTranslation &&
+                    !line.Text.Contains(text, StringComparison.Ordinal))
                 {
-                    if (!line.Text.Contains(tt, StringComparison.Ordinal))
-                        line.Text = line.Text + " / " + tt;
-                    matchedTrans.Add(line.Time.Ticks);
+                    result.Add(line.WithTranslation(text));
+                    matched.Add(line.Time.Ticks);
+                    continue;
                 }
+                result.Add(line);
+                if (transMap.ContainsKey(line.Time.Ticks)) matched.Add(line.Time.Ticks);
             }
 
-            // 主歌词没有对应时间戳的翻译行，独立保留
-            var extra = trans.Where(t => !matchedTrans.Contains(t.Time.Ticks) && !string.IsNullOrWhiteSpace(t.Text))
-                             .Select(t => FormatLrcLine(t.Time, t.Text));
-
-            var sb = new System.Text.StringBuilder();
-            foreach (var line in main)
-                sb.AppendLine(FormatLrcLine(line.Time, line.Text));
-            foreach (var line in extra)
-                sb.AppendLine(line);
-            return sb.ToString();
-        }
-
-        /// <summary>解析 LRC 文本为行列表（兼容 [mm:ss]、[mm:ss.xx]、[mm:ss.xxx]，一行可带多个时间标签）。</summary>
-        public static List<RawLyricLine> ParseLrcLines(string lrc)
-        {
-            var result = new List<RawLyricLine>();
-            if (string.IsNullOrWhiteSpace(lrc)) return result;
-            try
+            // 主轨没有对应时间戳的翻译行：独立成行，避免整句丢失。
+            foreach (var t in trans)
             {
-                // ^\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\] 支持三种时间格式与一行多标签
-                var rx = new System.Text.RegularExpressions.Regex(
-                    @"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]",
-                    System.Text.RegularExpressions.RegexOptions.Compiled);
-                foreach (var raw in lrc.Split('\n'))
-                {
-                    var line = raw.TrimEnd('\r');
-                    var matches = rx.Matches(line);
-                    if (matches.Count == 0) continue;
-                    var text = rx.Replace(line, "").Trim();
-                    foreach (System.Text.RegularExpressions.Match m in matches)
-                    {
-                        int min = int.Parse(m.Groups[1].Value);
-                        int sec = int.Parse(m.Groups[2].Value);
-                        int frac = 0;
-                        if (m.Groups[3].Success)
-                        {
-                            var fs = m.Groups[3].Value;
-                            // 2 位 = 厘秒，3 位 = 毫秒
-                            frac = int.Parse(fs) * (fs.Length == 2 ? 10 : (fs.Length == 1 ? 100 : 1));
-                        }
-                        result.Add(new RawLyricLine
-                        {
-                            Time = TimeSpan.FromMinutes(min) + TimeSpan.FromSeconds(sec) + TimeSpan.FromMilliseconds(frac),
-                            Text = text
-                        });
-                    }
-                }
-                result.Sort((a, b) => a.Time.CompareTo(b.Time));
+                if (matched.Contains(t.Time.Ticks)) continue;
+                if (string.IsNullOrWhiteSpace(t.Text)) continue;
+                result.Add(new LyricLine(t.Time, t.Text));
             }
-            catch { /* 解析失败返回已解析部分 */ }
+
+            result.Sort((a, b) => a.Time.CompareTo(b.Time));
             return result;
         }
-
-        private static string FormatLrcLine(TimeSpan t, string text)
-            => $"[{t.Minutes:D2}:{t.Seconds:D2}.{t.Milliseconds / 10:D2}]{text}";
     }
 }

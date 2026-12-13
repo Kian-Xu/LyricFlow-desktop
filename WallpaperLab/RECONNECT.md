@@ -1,7 +1,19 @@
 # 动态壁纸功能还原清单（RECONNECT）
 
-本目录保存了从主程序剥离的动态壁纸代码（2026-11-07，方案 A：物理分离、不参与编译）。
-`MusicPlayer\` 工程已无任何壁纸代码引用，可独立开发其他功能。恢复时按下列步骤反向操作即可。
+本说明用于还原已归档的内置动态壁纸代码（2026-11-07，方案 A：物理分离、不参与编译）。源码已归档到 git tag，工作树只保留本说明；需要时按下列步骤取回并反向操作。
+`MusicPlayer\` 工程已无任何壁纸代码引用，可独立开发其他功能。
+
+> **说明（0.9）**：0.9 提供独立的桌面歌词（设置 → 外观 → 桌面歌词）与 Wallpaper Engine 壁纸页（[`Tools/nowplaying-html/`](../Tools/nowplaying-html/)），通过主程序「歌曲信息共享」接口即可在桌面显示封面、歌名与歌词，**无需还原本模块**。本清单仅用于恢复旧版内置动态壁纸功能。
+
+## 归档状态（2026-12）
+
+壁纸功能的全部源码（`Services\`、`WallpaperDefault\`、`Resources\default.lwp` 与 `snapshot\`）已归档到 git tag **`wallpaperlab-archive`**，不再占用工作树。需要恢复或做 diff 时先取回：
+
+```powershell
+git checkout wallpaperlab-archive -- WallpaperLab/
+```
+
+工作树中只保留本说明文件。
 
 ## 目录内容
 
@@ -20,7 +32,8 @@
 
 ## 还原步骤
 
-1. **复制代码回主工程**
+1. **取回并复制代码回主工程**
+   - 先执行 `git checkout wallpaperlab-archive -- WallpaperLab/` 取回归档文件
    - `Services\` 整个目录 → `MusicPlayer\Services\`（含 `Wallpaper\` 子目录）
    - `WallpaperDefault\` → `MusicPlayer\WallpaperDefault\`
    - `Resources\default.lwp` → `MusicPlayer\Resources\`（或让构建 Target 重新生成）
@@ -71,11 +84,11 @@
    - 事件处理器 `ImportWallpaper_Click` / `PickWallpaperBg_Click`
 
 7. **已知遗留（无害）**
-   - `%LocalAppData%\MusicPlayer\ui-state.json` 可能残留壁纸键，加载时被忽略
+   - `%LocalAppData%\LyricFlow\ui-state.json` 可能残留壁纸键，加载时被忽略（0.8.x 旧路径已迁移）
    - `%LocalAppData%\MusicPlayer\wallpaper\` 数据目录仍在，壁纸包可直接复用
    - 若还原后桌面层级异常，优先检查 `AttachToDesktop` 的 Progman 挂载 + `HWND_BOTTOM` 置底逻辑是否完整
 
 ## 剥离期间的行为约束
 
-- 不要删除或修改 `WallpaperLab\` 内文件；如需改动壁纸功能，先按本清单还原。
+- 壁纸源码以 `wallpaperlab-archive` tag 为准；如需改动壁纸功能，先按本清单取回并还原。
 - `snapshot\` 仅用于 diff 参考；主程序这 6 个文件在剥离期间可能继续演进，还原时以当前主程序版本为基底做增量恢复。

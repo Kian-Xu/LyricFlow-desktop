@@ -271,15 +271,13 @@
   }
 
   #lyrics {
-    /* 歌词处默认的行间距；主行与译文之间另用更小的一档（见 #lyricTranslation） */
-    --lyric-gap: clamp(8px, 1.5vh, 16px);
-    --lyric-gap-tight: clamp(4px, 0.8vh, 8px);
+    position: relative;
     width: 100%;
     min-height: clamp(104px, 21vh, 210px);
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: var(--lyric-gap);
+    gap: clamp(8px, 1.5vh, 16px);
     padding: 0 6px;
     text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
   }
@@ -318,51 +316,59 @@
     color: var(--accent);
     opacity: .92;
     line-height: 1.4;
-    min-height: 0;
-    /* 译文紧贴主行：抵消掉一部分 flex 间隙，让两者间距比常规行距小一档 */
-    margin-top: calc(var(--lyric-gap-tight) - var(--lyric-gap));
+    /* 固定占位一行高度：有无译文时主行与副行的位置都保持恒定 */
+    min-height: 1.4em;
+    /* 负外边距抵消容器 gap，让译文紧贴主行 */
+    margin-top: clamp(-6px, -1vh, -10px);
   }
 
-  /* 没有译文时不调整间距，保持原来的行距 */
-  #lyricTranslation:empty { margin-top: 0; }
-
-  /* 抢唱 / 合唱歌词：主歌词下方独立一行，正在唱时淡入，唱完淡出。
-     原文与译文作为一组整体淡入淡出（透明度放在外层，避免译文单独闪烁） */
+  /* 副行区域参与居中布局但固定占位高度：显示/隐藏只改透明度，主行位置不变 */
   #lyricSubWrap {
-    opacity: 0;
-    transition: opacity .28s ease;
-    max-width: 100%;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    /* 占位 = 副行 1.4em + 副行与译文的间距 + 译文 1.35em */
+    min-height: calc(1.4em + clamp(2px, 0.5vh, 6px) + 1.35em);
   }
 
-  #lyricSubWrap.show { opacity: .95; }
-
+  /* 抢唱 / 合唱歌词：主歌词下方独立一行，正在唱时淡入，唱完淡出 */
   #lyricSub {
     font-size: clamp(12px, 1.9vh, 18px);
     color: var(--muted);
     line-height: 1.4;
+    /* 固定一行高度：副行只显示一行，长文本裁剪，避免撑高布局引起主行跳动 */
+    height: 1.4em;
     min-height: 1.4em;
+    max-height: 1.4em;
+    opacity: 0;
+    transition: opacity .28s ease;
     overflow: hidden;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 1;
     -webkit-box-orient: vertical;
   }
 
-  /* 副行歌词的译文：字号更小、颜色同主译文，紧跟副行原文 */
+  #lyricSub.show { opacity: .95; }
+
+  /* 副行译文：与副行歌词的间距同主行与译文一致 */
   #lyricSubTranslation {
-    font-size: clamp(10px, 1.5vh, 14px);
+    font-size: clamp(11px, 1.5vh, 14px);
     color: var(--accent);
-    opacity: .92;
+    opacity: 0;
     line-height: 1.35;
-    min-height: 0;
-    margin-top: clamp(2px, .35vh, 4px);
+    /* 固定一行高度：译文只显示一行，避免撑高布局引起跳动 */
+    height: 1.35em;
+    min-height: 1.35em;
+    max-height: 1.35em;
+    margin-top: clamp(2px, 0.5vh, 6px);
+    transition: opacity .28s ease;
     overflow: hidden;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 1;
     -webkit-box-orient: vertical;
   }
 
-  /* 没有译文时不占高度，避免副行下方多出空白 */
-  #lyricSubTranslation:empty { display: none; }
+  #lyricSubTranslation.show { opacity: .8; }
 
   /* 连接状态：固定在左上角；已连接时只保留一个小绿点 */
   #status {
@@ -505,9 +511,8 @@
     meta: document.getElementById('meta'),
     now: document.getElementById('lyricNow'),
     translation: document.getElementById('lyricTranslation'),
-    subWrap: document.getElementById('lyricSubWrap'),
     sub: document.getElementById('lyricSub'),
-    subTrans: document.getElementById('lyricSubTranslation'),
+    subTranslation: document.getElementById('lyricSubTranslation'),
     lyrics: document.getElementById('lyrics'),
     clock: document.getElementById('clock'),
     clockTime: document.getElementById('clockTime'),
@@ -1548,60 +1553,64 @@
     return { main: latest - 1, sub: latest };
   }
 
-  // 副歌词自己的一套淡入淡出状态，与主歌词互不影响；
-  // 原文与译文共用同一套状态，成组淡入淡出
+  // 副歌词自己的一套淡入淡出状态，与主歌词互不影响
   var subState = 'hidden'; // hidden | out | shown
-  var subTarget = null;    // 等待写入的 { text, translation }
+  var subTarget = '';
   var subSwapTimer = 0;
   var subClearTimer = 0;
 
-  // 把副行的原文与译文一起写入 DOM
-  function applySubText(target) {
-    el.sub.textContent = target.text || '';
-    el.subTrans.textContent = target.translation || '';
-  }
+  var subTargetTranslation = '';
 
-  function setSubText(text, translation) {
-    translation = translation || '';
+  function setSubText(text, translationText) {
+    translationText = translationText || '';
     if (text) {
-      var next = { text: text, translation: translation };
       // 正在等待淡出结束后换词：只更新目标文本
       if (subSwapTimer) {
-        subTarget = next;
+        subTarget = text;
+        subTargetTranslation = translationText;
         return;
       }
       if (subState === 'shown') {
-        if (el.sub.textContent === next.text && el.subTrans.textContent === next.translation) return;
+        if (el.sub.textContent === text && el.subTranslation.textContent === translationText) return;
         // 内容变化：先淡出，再换词淡入
         subState = 'out';
-        subTarget = next;
+        subTarget = text;
+        subTargetTranslation = translationText;
         clearTimeout(subClearTimer);
         subClearTimer = 0;
-        el.subWrap.classList.remove('show');
+        el.sub.classList.remove('show');
+        el.subTranslation.classList.remove('show');
         subSwapTimer = setTimeout(function () {
           subSwapTimer = 0;
-          if (subTarget) applySubText(subTarget);
+          el.sub.textContent = subTarget;
+          el.subTranslation.textContent = subTargetTranslation;
           subState = 'shown';
-          el.subWrap.classList.add('show');
+          el.sub.classList.add('show');
+          if (subTargetTranslation) el.subTranslation.classList.add('show');
         }, 220);
         return;
       }
       // 隐藏状态：直接换词并淡入
       clearTimeout(subClearTimer);
       subClearTimer = 0;
-      applySubText(next);
+      el.sub.textContent = text;
+      el.subTranslation.textContent = translationText;
       subState = 'shown';
-      el.subWrap.classList.add('show');
+      el.sub.classList.add('show');
+      if (translationText) el.subTranslation.classList.add('show');
       return;
     }
 
-    subTarget = null;
     // 目标为空：淡出，动画结束后再清空文本
     if (subState === 'hidden') {
-      if ((el.sub.textContent || el.subTrans.textContent) && !subClearTimer) {
+      if ((el.sub.textContent || el.subTranslation.textContent) && !subClearTimer) {
         subClearTimer = setTimeout(function () {
           subClearTimer = 0;
-          if (subState === 'hidden') applySubText({ text: '', translation: '' });
+          if (subState === 'hidden') {
+            el.sub.textContent = '';
+            el.subTranslation.textContent = '';
+            el.subTranslation.classList.remove('show');
+          }
         }, 300);
       }
       return;
@@ -1611,16 +1620,19 @@
       subSwapTimer = 0;
     }
     subState = 'hidden';
-    el.subWrap.classList.remove('show');
+    el.sub.classList.remove('show');
+    el.subTranslation.classList.remove('show');
     clearTimeout(subClearTimer);
     subClearTimer = setTimeout(function () {
       subClearTimer = 0;
-      if (subState === 'hidden') applySubText({ text: '', translation: '' });
+      if (subState === 'hidden') {
+        el.sub.textContent = '';
+        el.subTranslation.textContent = '';
+      }
     }, 300);
   }
 
-  // 副行：优先显示轮到副行的抢唱句，否则显示主行歌词自带的和声词；
-  // 两种情况都同时显示对应的译文
+  // 副行：优先显示轮到副行的抢唱句，否则显示主行歌词自带的和声词
   function updateSubLyric(mainIndex, subIndex, position) {
     var text = '';
     var translation = '';
@@ -1633,10 +1645,9 @@
       }
     }
 
-    // 合唱/和声：主行歌词的背景词段，按自身时间窗显示
+    // 合唱/和声：主行歌词的背景词段，按自身时间窗显示（无译文）
     if (!text && mainIndex >= 0) {
-      var mainLine = lyrics[mainIndex];
-      var bg = mainLine.background;
+      var bg = lyrics[mainIndex].background;
       if (bg && bg.length) {
         var start = bg[0].start;
         var end = bg[bg.length - 1].end;
@@ -1644,7 +1655,6 @@
           var buf = '';
           for (var i = 0; i < bg.length; i++) buf += bg[i].text || '';
           text = buf.replace(/\s+/g, ' ').trim();
-          translation = mainLine.backgroundTranslation || '';
         }
       }
     }

@@ -23,9 +23,7 @@ namespace MusicPlayer.Services.Lx
         public static LxExtensionManager Instance => _instance.Value;
 
         /// <summary>用户扩展目录（不存在时自动创建空目录，不含任何内置模块）</summary>
-        public static string RootDir => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MusicPlayer", "extensions");
+        public static string RootDir => AppPaths.DirPath("extensions");
 
         private const string DefaultApiPath = "/lx/api/";
         private static readonly HttpClient Shared = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -420,9 +418,7 @@ namespace MusicPlayer.Services.Lx
         /// <summary>旧版 search-backends.json 迁移为本目录下的 search-backend 扩展，保留用户配置。</summary>
         private static void MigrateLegacyBackendConfig()
         {
-            var legacy = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "MusicPlayer", "search-backends.json");
+            var legacy = AppPaths.FilePath("search-backends.json");
             if (!File.Exists(legacy)) return;
             try
             {

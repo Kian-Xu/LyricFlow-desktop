@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -125,9 +126,11 @@ namespace MusicPlayer.Services
         private bool _urlCacheLoaded;
         private const int UrlCacheMaxEntries = 500;
 
-        private static string UrlCacheDir => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPlayer");
-        private static string UrlCachePath => Path.Combine(UrlCacheDir, "resolved-urls.bin");
+        private static string UrlCacheDir => AppPaths.Root;
+        private static string UrlCachePath => AppPaths.FilePath("resolved-urls.bin");
+
+        /// <summary>音源代码下载专用客户端：30s 超时，复用连接池（避免每次导入都 new HttpClient）。</summary>
+        private static readonly HttpClient ImportHttp = AppHttp.Create(TimeSpan.FromSeconds(30));
 
         /// <summary>假音频负缓存（会话级）：某平台解析出的地址实际播放为"提示音"
         /// （实际时长与元数据严重不符，如酷我"请到手机端播放"的固定 MP3）时标记。
@@ -205,7 +208,7 @@ namespace MusicPlayer.Services
                 };
                 try
                 {
-                    Directory.CreateDirectory(UrlCacheDir);
+                    AppPaths.EnsureRoot();
                     // 上限裁剪：只保留最近 500 条，防止文件无限膨胀
                     Dictionary<string, ResolvedUrlCacheEntry> toSave = _resolvedUrlCache;
                     if (_resolvedUrlCache.Count > UrlCacheMaxEntries)
@@ -293,8 +296,7 @@ namespace MusicPlayer.Services
 
         public async Task<MusicSourceInfo> ImportFromUrlAsync(string url)
         {
-            using var client = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            string code = await client.GetStringAsync(url).ConfigureAwait(false);
+            string code = await ImportHttp.GetStringAsync(url).ConfigureAwait(false);
             var info = new MusicSourceInfo { Name = url, SourceFilePath = url };
             await LoadSourceCode(info, code).ConfigureAwait(false);
             _sources[info.Id] = info;

@@ -14,10 +14,8 @@ namespace MusicPlayer.Services
     /// </summary>
     public sealed class PlaylistService
     {
-        private static readonly string DataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LyricFlow");
-        private static readonly string DataFile = Path.Combine(DataDir, "playlists.json");
-        private static readonly string FoldersFile = Path.Combine(DataDir, "folders.json");
+        private static readonly string DataFile = AppPaths.FilePath("playlists.json");
+        private static readonly string FoldersFile = AppPaths.FilePath("folders.json");
 
         private static readonly JsonSerializerOptions JsonOpts = new()
         {

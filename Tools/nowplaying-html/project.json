@@ -68,10 +68,18 @@
 				"type" : "bool",
 				"value" : true
 			},
+			"grouptime" : 
+			{
+				"index" : 25,
+				"order" : 108,
+				"text" : "时间",
+				"type" : "group",
+				"value" : ""
+			},
 			"clock" : 
 			{
 				"index" : 14,
-				"order" : 104,
+				"order" : 109,
 				"text" : "显示时钟",
 				"type" : "bool",
 				"value" : true
@@ -83,7 +91,7 @@
 				"index" : 15,
 				"max" : 2,
 				"min" : 0.5,
-				"order" : 105,
+				"order" : 110,
 				"precision" : 2,
 				"step" : 0.01,
 				"text" : "时钟大小",
@@ -97,7 +105,7 @@
 				"index" : 16,
 				"max" : 1000,
 				"min" : -1000,
-				"order" : 106,
+				"order" : 111,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "时钟横向位置（X）",
@@ -111,12 +119,20 @@
 				"index" : 17,
 				"max" : 600,
 				"min" : -600,
-				"order" : 107,
+				"order" : 112,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "时钟纵向位置（Y）",
 				"type" : "slider",
 				"value" : 0
+			},
+			"groupcover" : 
+			{
+				"index" : 26,
+				"order" : 113,
+				"text" : "封面",
+				"type" : "group",
+				"value" : ""
 			},
 			"coversize" : 
 			{
@@ -125,7 +141,7 @@
 				"index" : 5,
 				"max" : 2,
 				"min" : 0.5,
-				"order" : 108,
+				"order" : 114,
 				"precision" : 2,
 				"step" : 0.01,
 				"text" : "封面大小",
@@ -139,7 +155,7 @@
 				"index" : 2,
 				"max" : 0.3,
 				"min" : 0,
-				"order" : 109,
+				"order" : 115,
 				"precision" : 3,
 				"step" : 0.01,
 				"text" : "封面低音缩放程度",
@@ -153,7 +169,7 @@
 				"index" : 6,
 				"max" : 1000,
 				"min" : -1000,
-				"order" : 110,
+				"order" : 116,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "封面横向位置（X）",
@@ -167,12 +183,20 @@
 				"index" : 7,
 				"max" : 600,
 				"min" : -600,
-				"order" : 111,
+				"order" : 117,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "封面纵向位置（Y）",
 				"type" : "slider",
 				"value" : 0
+			},
+			"groupmeta" : 
+			{
+				"index" : 27,
+				"order" : 118,
+				"text" : "歌曲名",
+				"type" : "group",
+				"value" : ""
 			},
 			"metasize" : 
 			{
@@ -181,7 +205,7 @@
 				"index" : 11,
 				"max" : 2,
 				"min" : 0.5,
-				"order" : 112,
+				"order" : 119,
 				"precision" : 2,
 				"step" : 0.01,
 				"text" : "歌名艺术家大小",
@@ -195,7 +219,7 @@
 				"index" : 12,
 				"max" : 1000,
 				"min" : -1000,
-				"order" : 113,
+				"order" : 120,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "歌名艺术家横向位置（X）",
@@ -209,12 +233,20 @@
 				"index" : 13,
 				"max" : 600,
 				"min" : -600,
-				"order" : 114,
+				"order" : 121,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "歌名艺术家纵向位置（Y）",
 				"type" : "slider",
 				"value" : 0
+			},
+			"grouplyric" : 
+			{
+				"index" : 28,
+				"order" : 122,
+				"text" : "歌词",
+				"type" : "group",
+				"value" : ""
 			},
 			"lyricsize" : 
 			{
@@ -223,7 +255,7 @@
 				"index" : 8,
 				"max" : 2,
 				"min" : 0.5,
-				"order" : 115,
+				"order" : 123,
 				"precision" : 2,
 				"step" : 0.01,
 				"text" : "歌词大小",
@@ -237,7 +269,7 @@
 				"index" : 9,
 				"max" : 1000,
 				"min" : -1000,
-				"order" : 116,
+				"order" : 124,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "歌词横向位置（X）",
@@ -251,7 +283,7 @@
 				"index" : 10,
 				"max" : 600,
 				"min" : -600,
-				"order" : 117,
+				"order" : 125,
 				"precision" : 0,
 				"step" : 1,
 				"text" : "歌词纵向位置（Y）",
@@ -261,7 +293,7 @@
 			"lyricfade" : 
 			{
 				"index" : 18,
-				"order" : 118,
+				"order" : 126,
 				"text" : "歌词淡入淡出",
 				"type" : "bool",
 				"value" : true
@@ -270,7 +302,7 @@
 			{
 				"editable" : true,
 				"index" : 21,
-				"order" : 119,
+				"order" : 104,
 				"text" : "频谱条颜色",
 				"type" : "color",
 				"value" : "0.557 0.784 1.0"
@@ -278,7 +310,7 @@
 			"spectrumfollowcover" : 
 			{
 				"index" : 22,
-				"order" : 120,
+				"order" : 105,
 				"text" : "频谱颜色跟随封面",
 				"type" : "bool",
 				"value" : false
@@ -286,7 +318,7 @@
 			"spectrumshow" : 
 			{
 				"index" : 23,
-				"order" : 121,
+				"order" : 106,
 				"text" : "显示频谱条",
 				"type" : "bool",
 				"value" : true
@@ -298,7 +330,7 @@
 				"index" : 24,
 				"max" : 1,
 				"min" : 0,
-				"order" : 122,
+				"order" : 107,
 				"precision" : 2,
 				"step" : 0.01,
 				"text" : "频谱连贯度",

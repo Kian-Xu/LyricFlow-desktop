@@ -35,9 +35,8 @@ namespace MusicPlayer.Services
 
         // ---- 元数据持久化缓存 ----
 
-        private static readonly string CacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LyricFlow");
-        private static readonly string CacheFile = Path.Combine(CacheDir, "track_cache.json");
+        private static readonly string CacheDir = AppPaths.Root;
+        private static readonly string CacheFile = AppPaths.FilePath("track_cache.json");
 
         private sealed class CachedMeta
         {
@@ -518,7 +517,7 @@ namespace MusicPlayer.Services
                     var cachedBytes = ThumbCache.TryRead(track.Path);
                     if (cachedBytes != null)
                     {
-                        var cachedBmp = BitmapFromBytes(cachedBytes, 0); // 0 = 按原尺寸解码，避免放大
+                        var cachedBmp = ImageUtil.FromBytes(cachedBytes, 0); // 0 = 按原尺寸解码，避免放大
                         if (cachedBmp != null) return cachedBmp;
                     }
 
@@ -527,7 +526,7 @@ namespace MusicPlayer.Services
                     var artBytes = EmbeddedArtReader.TryReadArt(track.Path);
                     if (artBytes != null)
                     {
-                        var embedded = BitmapFromBytes(artBytes, 240);
+                        var embedded = ImageUtil.FromBytes(artBytes, 240);
                         if (embedded != null)
                         {
                             ThumbCache.Save(track.Path, embedded);
@@ -547,27 +546,6 @@ namespace MusicPlayer.Services
                 }
             }
             catch { return null; /* 跳过这首曲目 */ }
-        }
-
-        /// <summary>由图片字节构建冻结位图，<paramref name="decodeWidth"/> 封顶解码尺寸以控制非托管内存。</summary>
-        private static BitmapImage? BitmapFromBytes(byte[] bytes, int decodeWidth)
-        {
-            try
-            {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                // decodeWidth <= 0：按图片原始尺寸解码（用于已经是 200px 的磁盘缩略图，避免放大）
-                if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
-                using (var ms = new MemoryStream(bytes))
-                {
-                    bmp.StreamSource = ms;
-                    bmp.EndInit(); // OnLoad：EndInit 期间同步解码，之后流即可释放
-                }
-                bmp.Freeze();
-                return bmp;
-            }
-            catch { return null; }
         }
 
         /// <summary>缓存命中的 Track 没有预创建 StorageFile，这里按需从路径重建并回填。</summary>
@@ -597,17 +575,10 @@ namespace MusicPlayer.Services
                     var bytes = new byte[(int)thumb.Size];
                     reader.ReadBytes(bytes);
 
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
                     // 解码尺寸硬封顶：即使 GetThumbnailAsync 返回的是完整分辨率封面流
                     // （系统缩略图服务异常/忽略尺寸提示时），位图内存也不会超过目标尺寸 ×2。
-                    // 只设宽度：等比缩放，避免非方形封面被拉伸变形
-                    bmp.DecodePixelWidth = size * 2;
-                    bmp.StreamSource = new MemoryStream(bytes);
-                    bmp.EndInit();
-                    bmp.Freeze(); // cross-thread safe
-                    return bmp;
+                    // 只设宽度：等比缩放，避免非方形封面被拉伸变形。
+                    return ImageUtil.FromBytes(bytes, size * 2);
                 }
             }
             catch { return null; }

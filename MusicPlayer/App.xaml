@@ -7,7 +7,6 @@
     <Application.Resources>
         <BooleanToVisibilityConverter x:Key="B2V" />
         <local:InverseBoolConverter x:Key="InvB" />
-        <local:InverseBoolToVisibilityConverter x:Key="InvB2V" />
         <local:ContainsFailConverter x:Key="ContainsFailConv" />
         <local:PercentConverter x:Key="Pct" />
         <local:InversePercentConverter x:Key="InversePct" />
@@ -73,6 +72,9 @@
         <SolidColorBrush x:Key="ToggleOffBrush" Color="#D9DCE1" />
         <SolidColorBrush x:Key="ScrollThumbBrush" Color="#CBD0D8" />
         <SolidColorBrush x:Key="ScrollThumbHoverBrush" Color="#9AA0A6" />
+        <!-- 语义色：危险/删除操作与弹窗遮罩（不随主题变化） -->
+        <SolidColorBrush x:Key="DangerBrush" Color="#E5484D" />
+        <SolidColorBrush x:Key="OverlayBrush" Color="#80000000" />
 
         <!-- Circular icon button (transport controls) -->
         <Style x:Key="IconButton" TargetType="Button">
@@ -202,6 +204,39 @@
             </Setter>
         </Style>
 
+        <!-- 次要按钮：弹窗里的"取消"等中性操作（浅灰底 + 悬浮变亮，与主按钮同尺寸语义） -->
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border CornerRadius="8" Background="{DynamicResource DialogSubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" />
+                            <Border x:Name="hoverBg" CornerRadius="8" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 圆角下拉框：浅灰底 + 圆角边框，展开的列表同样圆角 -->
         <Style x:Key="RoundedComboBox" TargetType="ComboBox">
             <Setter Property="Height" Value="34" />
@@ -245,16 +280,21 @@
                                 </ToggleButton.Template>
                             </ToggleButton>
                             <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" Placement="Bottom"
+                                   HorizontalOffset="-8" VerticalOffset="-4"
                                    IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="Fade">
-                                <Border x:Name="DropDownBorder" CornerRadius="8" Margin="0,4,0,0"
-                                        Background="{DynamicResource DialogSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0"
-                                        MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                    <Border.Effect>
-                                        <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.16" Color="Black" />
-                                    </Border.Effect>
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto" SnapsToDevicePixels="True" Margin="0,4">
-                                        <ItemsPresenter />
-                                    </ScrollViewer>
+                                <!-- 外层 Padding 只给阴影留空间；内层卡片与下拉框同宽，样式与排序菜单一致 -->
+                                <Border Padding="8">
+                                    <Border x:Name="DropDownBorder" CornerRadius="10"
+                                            Background="{DynamicResource DialogSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0"
+                                            MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                            Padding="4">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270" Opacity="0.16" Color="#1F1F23" />
+                                        </Border.Effect>
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" SnapsToDevicePixels="True">
+                                            <ItemsPresenter />
+                                        </ScrollViewer>
+                                    </Border>
                                 </Border>
                             </Popup>
                         </Grid>
@@ -265,15 +305,25 @@
                 <Setter.Value>
                     <Style TargetType="ComboBoxItem">
                         <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                        <Setter Property="FontSize" Value="13" />
+                        <Setter Property="Cursor" Value="Hand" />
                         <Setter Property="Padding" Value="10,7" />
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ComboBoxItem">
                                     <Grid>
-                                        <Border x:Name="hoverBg" CornerRadius="6" Margin="3,1" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
-                                        <Border x:Name="bdi" CornerRadius="6" Margin="3,1" Background="{TemplateBinding Background}"
-                                                Padding="{TemplateBinding Padding}">
-                                            <ContentPresenter />
+                                        <Border x:Name="hoverBg" CornerRadius="6" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
+                                        <Border CornerRadius="6" Background="Transparent" Padding="{TemplateBinding Padding}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="18" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Path x:Name="check" Grid.Column="0" Data="{StaticResource CheckIcon}" Width="12" Height="12"
+                                                      Stretch="Uniform" Fill="{DynamicResource AccentBrush}" VerticalAlignment="Center"
+                                                      Visibility="Collapsed" />
+                                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                                            </Grid>
                                         </Border>
                                     </Grid>
                                     <ControlTemplate.Triggers>
@@ -294,8 +344,9 @@
                                             </Trigger.ExitActions>
                                         </Trigger>
                                         <Trigger Property="IsSelected" Value="True">
-                                            <Setter TargetName="bdi" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                            <Setter TargetName="check" Property="Visibility" Value="Visible" />
                                             <Setter Property="Foreground" Value="{DynamicResource AccentHoverBrush}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -690,6 +741,53 @@
             </Setter>
         </Style>
 
+        <!-- 自绘右键菜单项：与下拉框 / 排序菜单的选项保持同一套间距、圆角与悬停效果 -->
+        <Style x:Key="ContextMenuButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="hoverBg" CornerRadius="6" Background="{DynamicResource HoverBrush}" Opacity="0" IsHitTestVisible="False" />
+                            <Border CornerRadius="6" Background="Transparent" Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="18" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="hoverBg" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Modern toggle switch (on/off slider) -->
         <Style x:Key="ToggleSwitch" TargetType="ToggleButton">
             <Setter Property="Width" Value="44" />
@@ -800,70 +898,5 @@
             </Setter>
         </Style>
 
-        <!-- ====== 全局过渡动画资源 ====== -->
-        <Duration x:Key="AnimFadeDuration">00:00:00.28</Duration>
-        <Duration x:Key="AnimSlideDuration">00:00:00.34</Duration>
-
-        <Style x:Key="FadeInOutBorder" TargetType="Border">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="RenderTransformOrigin" Value="0,0.5" />
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <TranslateTransform X="-10" />
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <!-- 进入：淡入 + 向右滑入 -->
-                <DataTrigger Binding="{Binding Visibility, RelativeSource={RelativeSource Self}}" Value="Visible">
-                    <DataTrigger.EnterActions>
-                        <BeginStoryboard HandoffBehavior="SnapshotAndReplace">
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="{StaticResource AnimFadeDuration}" FillBehavior="HoldEnd" />
-                                <DoubleAnimation Storyboard.TargetProperty="RenderTransform.(TranslateTransform.X)" From="-10" To="0" Duration="{StaticResource AnimSlideDuration}" FillBehavior="HoldEnd">
-                                    <DoubleAnimation.EasingFunction>
-                                        <CubicEase EasingMode="EaseOut" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </DataTrigger.EnterActions>
-                    <DataTrigger.ExitActions>
-                        <BeginStoryboard HandoffBehavior="SnapshotAndReplace">
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18" FillBehavior="HoldEnd" />
-                                <DoubleAnimation Storyboard.TargetProperty="RenderTransform.(TranslateTransform.X)" To="8" Duration="0:0:0.18" FillBehavior="HoldEnd" />
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </DataTrigger.ExitActions>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-
-        <!-- 列表项切换：内容淡入上移 -->
-        <Style x:Key="FadeShiftUp" TargetType="FrameworkElement">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="RenderTransformOrigin" Value="0.5,1" />
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <TranslateTransform Y="8" />
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Visibility, RelativeSource={RelativeSource Self}}" Value="Visible">
-                    <DataTrigger.EnterActions>
-                        <BeginStoryboard HandoffBehavior="SnapshotAndReplace">
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="{StaticResource AnimFadeDuration}" />
-                                <DoubleAnimation Storyboard.TargetProperty="RenderTransform.(TranslateTransform.Y)" From="8" To="0" Duration="{StaticResource AnimSlideDuration}">
-                                    <DoubleAnimation.EasingFunction>
-                                        <CubicEase EasingMode="EaseOut" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </DataTrigger.EnterActions>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
     </Application.Resources>
 </Application>

@@ -17,4 +17,4 @@
 
 ## 使用方式
 
-将该目录复制到 `%LocalAppData%\MusicPlayer\extensions\`，修改 `manifest.json` 中的 `domains`，把 `enabled` 设为 `true`，再到「设置 → 自定义源」重新加载扩展。模板不包含账号凭据或真实后端地址。
+将该目录复制到 `%LocalAppData%\LyricFlow\extensions\`，修改 `manifest.json` 中的 `domains`，把 `enabled` 设为 `true`，再到「设置 → 自定义源」重新加载扩展。模板不包含账号凭据或真实后端地址。

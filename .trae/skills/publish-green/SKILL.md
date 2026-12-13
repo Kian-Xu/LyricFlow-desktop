@@ -15,10 +15,10 @@ description: Clean bin/obj and publish MusicPlayer as a self-contained portable 
 powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1"
 ```
 
-带版本号打包（推荐，省略则用 csproj 里的默认版本 `0.6`）：
+带版本号打包（推荐，省略则用 csproj 里的默认版本 `0.9`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1" -Version 0.6.1
+powershell -ExecutionPolicy Bypass -File ".trae\skills\publish-green\scripts\publish-green.ps1" -Version 0.9
 ```
 
 `-Version` 会作为 `-p:Version=` 传给 `dotnet publish`，写入程序集元数据；应用启动时从程序集读取该值，所以界面「设置 → 关于 → 软件版本」显示的版本号会自动跟随，不需要手改 UI。
